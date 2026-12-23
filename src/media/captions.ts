@@ -111,7 +111,7 @@ function chunkWords(
 
 function formatTitleCardText(titleCard: string, highlightColor: string, primaryColor: string): string {
   const words = titleCard.trim().toUpperCase().split(/\s+/).filter(Boolean);
-  if (words.length <= 2) {
+  if (words.length <= 1) {
     return `{\\c${highlightColor}&}${escapeAssText(words.join(' '))}`;
   }
   const splitIdx = Math.ceil(words.length / 2);

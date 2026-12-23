@@ -472,6 +472,10 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
     const videoCaption = truncateText(`#${run.id} • ${run.category} • ${topic}`, TELEGRAM_CAPTION_LIMIT);
     const videoMsg = await bot.api.sendVideo(config.telegramOwnerChatId, new InputFile(videoPath), {
       caption: videoCaption,
+      width: 1080,
+      height: 1920,
+      supports_streaming: true,
+      ...(durationSec !== null ? { duration: Math.max(1, Math.round(durationSec)) } : {}),
     });
 
     const summaryHtml = buildApprovalSummaryHtml({

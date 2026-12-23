@@ -153,6 +153,10 @@ export async function renderShort(
     outputPath,
   });
 
+  if (version !== run.version) {
+    deps.repo.updateRun(input.runId, { version });
+  }
+
   return {
     videoPath: rendered.videoPath,
     durationSec: rendered.durationSec,

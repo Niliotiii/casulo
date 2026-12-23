@@ -290,4 +290,51 @@ describe('MCP production tools (narration, scene visual, render)', () => {
     expect(secondCall.scenes[0].assetType).toBe('image');
     expect(secondCall.musicPath).toBe(path.join(musicDir, 'track-a.mp3'));
   });
+
+  it('renderShort persists explicit version to runs.version after rendering succeeds', async () => {
+    const dir = createTempDir('casulo-render-ver-');
+    const musicDir = path.join(dir, 'music');
+    fs.mkdirSync(musicDir, { recursive: true });
+
+    const repo = new CasuloRepository(openDatabase(':memory:'));
+    const store = new ArtifactStore(dir);
+    repo.createRun({
+      id: 'run-render-ver',
+      slotKey: '2026-12-23#2',
+      replacementCount: 0,
+      category: 'historia',
+      version: 1,
+    });
+    await store.ensureRunDir('run-render-ver');
+
+    const narrationPath = path.join(store.getRunDir('run-render-ver'), 'narration.wav');
+    fs.writeFileSync(narrationPath, Buffer.from('wav'));
+    await store.writeJson('run-render-ver', 'script.json', {
+      narrationText: 'Teste de versão.',
+      estimatedSeconds: 26,
+      musicMood: 'history',
+      scenes: [{ index: 1, durationSec: 26, visualPrompt: 'Cena única', cameraMotion: 'zoom_in' }],
+    } satisfies ScriptStoryboard);
+    await store.writeJson('run-render-ver', 'captions.json', {
+      audioPath: narrationPath,
+      durationSec: 26,
+      words: [{ word: 'Teste', startSec: 0, endSec: 0.5 }],
+      source: 'fallback',
+    } satisfies CaptionTrack);
+    fs.writeFileSync(store.getScenePath('run-render-ver', 1, 'png'), Buffer.from('png-1'));
+
+    const renderVideo = vi.fn(async (input: { outputPath: string }) => {
+      fs.writeFileSync(input.outputPath, Buffer.from('rendered-v2'));
+      return { videoPath: input.outputPath, durationSec: 26, sizeBytes: 11 };
+    });
+
+    const rendered = await renderShort(
+      { repo, store, musicDir, renderVideo },
+      { runId: 'run-render-ver', version: 2 },
+    );
+
+    expect(rendered.version).toBe(2);
+    expect(rendered.videoPath).toBe(store.getOutputVideoPath('run-render-ver', 2));
+    expect(repo.getRun('run-render-ver')?.version).toBe(2);
+  });
 });

@@ -41,6 +41,50 @@ describe('GeminiProvider', () => {
     });
   });
 
+  it('extracts structured JSON in a second step when grounded search returns natural prose', async () => {
+    const generateContent = vi
+      .fn()
+      .mockResolvedValueOnce({
+        text: 'Em 2008, três grandes bancos da Islândia faliram e 25 banqueiros foram condenados.',
+        candidates: [
+          {
+            groundingMetadata: {
+              groundingChunks: [
+                { web: { title: 'Financial Times', uri: 'https://ig.ft.com/iceland' } },
+              ],
+            },
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        text: JSON.stringify({
+          topic: 'Crise bancária da Islândia 2008',
+          facts: [
+            {
+              claim: '25 banqueiros foram condenados à prisão.',
+              numbersOrDates: '2008; 25 banqueiros',
+              sourceTitle: 'Financial Times',
+              sourceUrl: 'https://ig.ft.com/iceland',
+            },
+          ],
+          summary: 'A Islândia deixou os bancos falirem e processou executivos.',
+          caveats: [],
+        }),
+      });
+
+    const provider = new GeminiProvider('test-key', {
+      client: { models: { generateContent } } as never,
+    });
+    const dossier = await provider.researchWithSearch({
+      topic: 'Crise bancária da Islândia 2008',
+      category: 'financas',
+    });
+
+    expect(generateContent).toHaveBeenCalledTimes(2);
+    expect(dossier.facts).toHaveLength(1);
+    expect(dossier.facts[0]?.sourceUrl).toBe('https://ig.ft.com/iceland');
+  });
+
   it('rejects researchWithSearch when Google Search grounding returns no valid http(s) chunks and backfills invalid fact URLs', async () => {
     const emptyGroundingClient = {
       models: {

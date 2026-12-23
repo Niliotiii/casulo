@@ -119,26 +119,13 @@ export class GeminiProvider {
     const prompt =
       input.prompt ??
       [
-        'Pesquise usando o Google Search fatos concretos, verificáveis e com fontes confiáveis sobre o tema abaixo.',
+        'Busque na web usando Google Search fatos concretos, números, datas, marcos históricos e fontes confiáveis sobre o tema abaixo.',
         `Categoria: ${input.category ?? 'geral'}`,
         `Tema: ${input.topic}`,
         input.angle ? `Ângulo: ${input.angle}` : undefined,
         '',
-        'Responda EXCLUSIVAMENTE com um objeto JSON válido no seguinte formato:',
-        '{',
-        '  "topic": string,',
-        '  "angle": string,',
-        '  "facts": [',
-        '    { "claim": string, "numbersOrDates": string, "sourceTitle": string, "sourceUrl": string }',
-        '  ],',
-        '  "summary": string,',
-        '  "caveats": string[]',
-        '}',
-        '',
-        'Regras:',
-        '- Inclua pelo menos 4 fatos distintos com números, datas ou marcos históricos reais quando aplicável.',
-        '- Cada fato deve trazer sourceTitle e sourceUrl da fonte real encontrada na busca.',
-        '- Não invente URLs nem estatísticas.',
+        'Liste pelo menos 4 fatos verificáveis distintos com números ou datas reais e informe o título/link das fontes encontradas.',
+        'Escreva um breve resumo factual em português do Brasil e eventuais ressalvas importantes.',
       ]
         .filter((line): line is string => line !== undefined)
         .join('\n');
@@ -153,12 +140,6 @@ export class GeminiProvider {
       }),
     );
 
-    const parsed = parseJsonResponse<RawResearchResponse>(
-      response.text,
-      rawResearchResponseSchema,
-      `researchWithSearch(${input.topic})`,
-    );
-
     const groundingChunks =
       response.candidates?.[0]?.groundingMetadata?.groundingChunks
         ?.map((chunk) => ({
@@ -171,6 +152,57 @@ export class GeminiProvider {
       throw new Error(
         `Pesquisa web não retornou fontes verificadas (grounding vazio) para "${input.topic}"`,
       );
+    }
+
+    let parsed: RawResearchResponse | null = null;
+    try {
+      parsed = parseJsonResponse<RawResearchResponse>(
+        response.text,
+        rawResearchResponseSchema,
+        `researchWithSearch(${input.topic})`,
+      );
+    } catch {
+      parsed = null;
+    }
+
+    if (!parsed) {
+      const groundingList = groundingChunks
+        .map((c, idx) => `${idx + 1}. ${c.title || c.uri} — ${c.uri}`)
+        .join('\n');
+      const extractionPrompt = [
+        'Extraia e estruture em JSON os fatos verificáveis da pesquisa web abaixo, usando exclusivamente as informações e fontes fornecidas.',
+        `Tema: ${input.topic}`,
+        input.angle ? `Ângulo: ${input.angle}` : undefined,
+        '',
+        '=== PESQUISA WEB ===',
+        response.text ?? '',
+        '',
+        '=== FONTES VERIFICADAS (GROUNDING) ===',
+        groundingList,
+        '',
+        'Responda EXCLUSIVAMENTE com JSON no formato:',
+        '{',
+        '  "topic": string,',
+        '  "angle": string,',
+        '  "facts": [',
+        '    { "claim": string, "numbersOrDates": string, "sourceTitle": string, "sourceUrl": string }',
+        '  ],',
+        '  "summary": string,',
+        '  "caveats": string[]',
+        '}',
+        '',
+        'Regras:',
+        '- Inclua pelo menos 4 fatos distintos com números ou datas reais presentes na pesquisa.',
+        '- Use URLs das fontes verificadas acima (http/https). Não invente URLs nem estatísticas.',
+      ]
+        .filter((line): line is string => line !== undefined)
+        .join('\n');
+
+      parsed = await this.generateStructuredJson({
+        model,
+        prompt: extractionPrompt,
+        schema: rawResearchResponseSchema,
+      });
     }
 
     let fallbackIdx = 0;

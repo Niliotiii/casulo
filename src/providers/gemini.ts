@@ -110,7 +110,7 @@ export class GeminiProvider {
       throw new Error('GEMINI_API_KEY is required for GeminiProvider');
     }
     this.client = opts.client ?? new GoogleGenAI({ apiKey });
-    this.defaultLlmModel = opts.defaultLlmModel ?? 'gemini-2.5-flash';
+    this.defaultLlmModel = opts.defaultLlmModel ?? 'gemini-3.5-flash-lite';
     this.defaultImageModel = opts.defaultImageModel ?? 'gemini-2.5-flash-image';
   }
 

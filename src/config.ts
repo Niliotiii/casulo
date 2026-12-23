@@ -80,7 +80,7 @@ const envSchema = z.object({
     emptyToUndefined,
     z.string().min(1).default('gemini-2.5-flash-image'),
   ),
-  DEFAULT_LLM_MODEL: z.preprocess(emptyToUndefined, z.string().min(1).default('gemini-2.5-flash')),
+  DEFAULT_LLM_MODEL: z.preprocess(emptyToUndefined, z.string().min(1).default('gemini-3.5-flash-lite')),
   DEFAULT_TTS_MODEL: z.preprocess(
     emptyToUndefined,
     z.string().min(1).default('gemini-2.5-flash-preview-tts'),

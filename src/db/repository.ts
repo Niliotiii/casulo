@@ -46,6 +46,25 @@ interface RunRow {
 }
 
 const MS_PER_DAY = 86_400_000;
+const MAX_REJECTED_TOPICS = 200;
+export const REJECTED_TOPICS_SETTING_KEY = 'rejected_topics';
+
+const RUN_PATCH_COLUMNS: ReadonlyArray<
+  readonly [keyof Omit<RunRecord, 'id' | 'status' | 'updatedAt'>, string]
+> = [
+  ['slotKey', 'slot_key'],
+  ['replacementCount', 'replacement_count'],
+  ['category', 'category'],
+  ['topic', 'topic'],
+  ['hookFormula', 'hook_formula'],
+  ['version', 'version'],
+  ['telegramMessageId', 'telegram_message_id'],
+  ['telegramVideoMessageId', 'telegram_video_message_id'],
+  ['overridesJson', 'overrides_json'],
+  ['estimatedCostUsd', 'estimated_cost_usd'],
+  ['lastError', 'last_error'],
+  ['createdAt', 'created_at'],
+];
 
 function mapRunRow(row: RunRow): RunRecord {
   return {
@@ -88,6 +107,7 @@ export class CasuloRepository {
   private readonly listRetentionCandidatesStmt: Database.Statement;
   private readonly getSettingStmt: Database.Statement;
   private readonly upsertSettingStmt: Database.Statement;
+  private readonly deleteSettingStmt: Database.Statement;
 
   constructor(private readonly db: Database.Database) {
     this.insertRunStmt = db.prepare(`
@@ -200,6 +220,8 @@ export class CasuloRepository {
         value = excluded.value,
         updated_at = excluded.updated_at
     `);
+
+    this.deleteSettingStmt = db.prepare('DELETE FROM settings WHERE key = ?');
   }
 
   createRun(input: CreateRunInput): RunRecord {
@@ -265,6 +287,47 @@ export class CasuloRepository {
     return updated;
   }
 
+  transitionRunStatus(
+    id: string,
+    allowedFrom: readonly RunStatus[],
+    nextStatus: RunStatus,
+    extraPatch?: Partial<RunRecord>,
+  ): RunRecord | null {
+    if (allowedFrom.length === 0) {
+      return null;
+    }
+
+    const setClauses: string[] = ['status = ?', 'updated_at = ?'];
+    const params: unknown[] = [nextStatus, new Date().toISOString()];
+
+    if (extraPatch) {
+      for (const [key, column] of RUN_PATCH_COLUMNS) {
+        const value = extraPatch[key];
+        if (value !== undefined) {
+          setClauses.push(`${column} = ?`);
+          params.push(
+            key === 'overridesJson'
+              ? serializeOverrides(value as RunOverrides | null)
+              : value,
+          );
+        }
+      }
+    }
+
+    const placeholders = allowedFrom.map(() => '?').join(', ');
+    params.push(id, ...allowedFrom);
+
+    const stmt = this.db.prepare(
+      `UPDATE runs SET ${setClauses.join(', ')} WHERE id = ? AND status IN (${placeholders})`,
+    );
+    const result = stmt.run(...params);
+    if (result.changes !== 1) {
+      return null;
+    }
+
+    return this.getRun(id);
+  }
+
   addCost(id: string, deltaUsd: number): void {
     const result = this.addCostStmt.run(deltaUsd, new Date().toISOString(), id);
     if (result.changes === 0) {
@@ -287,9 +350,57 @@ export class CasuloRepository {
     return rows.map((row) => row.hook_formula);
   }
 
+  recordRejectedTopic(topic: string): void {
+    const trimmed = topic.trim();
+    if (!trimmed) {
+      return;
+    }
+    const existing = this.loadRejectedTopics();
+    const deduped = [trimmed, ...existing.filter((item) => item !== trimmed)].slice(
+      0,
+      MAX_REJECTED_TOPICS,
+    );
+    this.setSetting(REJECTED_TOPICS_SETTING_KEY, JSON.stringify(deduped));
+  }
+
   listUsedTopics(limit: number): string[] {
+    if (limit <= 0) {
+      return [];
+    }
     const rows = this.listUsedTopicsStmt.all(limit) as Array<{ topic: string }>;
-    return rows.map((row) => row.topic);
+    const rejected = this.loadRejectedTopics();
+    const seen = new Set<string>();
+    const combined: string[] = [];
+    for (const topic of [...rejected, ...rows.map((row) => row.topic)]) {
+      const trimmed = topic.trim();
+      if (!trimmed || seen.has(trimmed)) {
+        continue;
+      }
+      seen.add(trimmed);
+      combined.push(trimmed);
+      if (combined.length >= limit) {
+        break;
+      }
+    }
+    return combined;
+  }
+
+  private loadRejectedTopics(): string[] {
+    const raw = this.getSetting(REJECTED_TOPICS_SETTING_KEY);
+    if (!raw || !raw.trim()) {
+      return [];
+    }
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) {
+        return [];
+      }
+      return parsed.filter(
+        (item): item is string => typeof item === 'string' && item.trim().length > 0,
+      );
+    } catch {
+      return [];
+    }
   }
 
   listRecentCategories(limit: number): Category[] {
@@ -382,5 +493,9 @@ export class CasuloRepository {
 
   setSetting(key: string, value: string): void {
     this.upsertSettingStmt.run(key, value, new Date().toISOString());
+  }
+
+  deleteSetting(key: string): void {
+    this.deleteSettingStmt.run(key);
   }
 }

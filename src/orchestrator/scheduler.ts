@@ -99,7 +99,12 @@ export class PipelineScheduler {
     if (expiredRunIds.length === 0) {
       return 0;
     }
-    return this.deps.store.cleanupExpiredRuns(expiredRunIds);
+    const removed = await this.deps.store.cleanupExpiredRuns(expiredRunIds);
+    for (const runId of expiredRunIds) {
+      this.deps.repo.deleteSetting(`run:${runId}:music_track`);
+      this.deps.repo.deleteSetting(`run:${runId}:pending_revision`);
+    }
+    return removed;
   }
 
   private reportError(context: string, err: unknown): void {

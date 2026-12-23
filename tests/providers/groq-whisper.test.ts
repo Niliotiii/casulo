@@ -50,4 +50,28 @@ describe('Groq Whisper timestamps with fallback', () => {
     expect(res.words[1].endSec).toBeCloseTo(3.0, 4);
     fs.unlinkSync(tmpFile);
   });
+
+  it('clamps negative start and end timestamps so endSec is never less than startSec or zero', async () => {
+    const tmpFile = path.join(os.tmpdir(), `whisper-neg-${Date.now()}.wav`);
+    fs.writeFileSync(tmpFile, Buffer.from('RIFF0000WAVE'));
+    const mockFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          words: [{ word: 'Oi', start: -0.5, end: -0.2 }],
+        }),
+        { status: 200 },
+      ),
+    );
+
+    const res = await transcribeWordTimestamps(
+      tmpFile,
+      'Oi',
+      1.0,
+      'groq-key',
+      mockFetch as unknown as typeof fetch,
+    );
+    expect(res.source).toBe('groq');
+    expect(res.words).toEqual([{ word: 'Oi', startSec: 0, endSec: 0 }]);
+    fs.unlinkSync(tmpFile);
+  });
 });

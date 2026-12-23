@@ -6,6 +6,7 @@ import type { CasuloRepository } from '../db/repository.js';
 import type { PipelineOrchestrator } from '../orchestrator/pipeline.js';
 import type { PipelineScheduler } from '../orchestrator/scheduler.js';
 import type { ArtifactStore } from '../storage/artifacts.js';
+import { isHttpUrl } from '../utils/url.js';
 import {
   CATEGORIES,
   type CaptionTrack,
@@ -115,8 +116,12 @@ function formatSourcesBlock(research: ResearchDossier | null): string {
     }
     seenUrls.add(url);
     const title = escapeHtml(fact.sourceTitle?.trim() || url);
-    const safeUrl = escapeHtml(url);
-    lines.push(`• <a href="${safeUrl}">${title}</a> (${safeUrl})`);
+    if (isHttpUrl(url)) {
+      const safeUrl = escapeHtml(url);
+      lines.push(`• <a href="${safeUrl}">${title}</a> (${safeUrl})`);
+    } else {
+      lines.push(`• ${title} (${escapeHtml(url)})`);
+    }
     if (lines.length >= 8) {
       break;
     }
@@ -299,6 +304,9 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
     }
 
     if (action === 'approve') {
+      if (pendingRevisionRunId === runId) {
+        pendingRevisionRunId = null;
+      }
       await ctx.answerCallbackQuery({ text: 'Publicando no YouTube...' });
       try {
         const result = await orchestrator.approveAndPublishRun(runId);
@@ -336,6 +344,9 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
     }
 
     if (action === 'discard') {
+      if (pendingRevisionRunId === runId) {
+        pendingRevisionRunId = null;
+      }
       await ctx.answerCallbackQuery({ text: 'Descartando...' });
       try {
         const result = await orchestrator.discardRun(runId);

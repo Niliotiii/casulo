@@ -185,4 +185,70 @@ describe('research_topic & write_script_and_storyboard', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('filters non-http(s) sourceUrl values in researchTopic and rejects paths outside dataDir in writeScriptAndStoryboard', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'casulo-sec-'));
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'casulo-outside-'));
+    try {
+      const repo = new CasuloRepository(openDatabase(':memory:'));
+      const store = new ArtifactStore(dir);
+      const gemini = {
+        researchWithSearch: vi.fn().mockResolvedValue({
+          facts: [
+            { claim: 'Fato válido', sourceTitle: 'OK', sourceUrl: 'https://example.com/ok' },
+            { claim: 'XSS', sourceTitle: 'Bad', sourceUrl: 'javascript:alert(1)' },
+            { claim: 'FTP', sourceTitle: 'Bad', sourceUrl: 'ftp://example.com/file' },
+            { claim: 'Data URL', sourceTitle: 'Bad', sourceUrl: 'data:text/html,hi' },
+          ],
+          summary: 'Resumo',
+          caveats: [],
+        }),
+        generateStructuredJson: vi.fn(),
+      };
+
+      await expect(
+        researchTopic(
+          { repo, store, gemini: gemini as never },
+          { runId: 'sec-1', category: 'ciencia', topic: 'Tema', angle: 'Ângulo' },
+        ),
+      ).rejects.toThrow(/3 fatos/i);
+
+      const outsideResearch = path.join(outsideDir, 'secret.json');
+      fs.writeFileSync(
+        outsideResearch,
+        JSON.stringify({
+          topic: 'Secret',
+          facts: [{ claim: 'c', sourceUrl: 'https://example.com' }],
+          summary: 's',
+        }),
+      );
+
+      await expect(
+        writeScriptAndStoryboard(
+          { repo, store, gemini: gemini as never },
+          { runId: 'sec-1', researchPath: outsideResearch, hookFormula: 'E se...' },
+        ),
+      ).rejects.toThrow(/escapes dataDir/i);
+
+      const validResearch = await store.writeJson('sec-1', 'research.json', {
+        topic: 'OK',
+        facts: [{ claim: 'c', sourceUrl: 'https://example.com' }],
+        summary: 's',
+      });
+      await expect(
+        writeScriptAndStoryboard(
+          { repo, store, gemini: gemini as never },
+          {
+            runId: 'sec-1',
+            researchPath: validResearch,
+            previousScriptPath: path.join(outsideDir, 'secret-prev.json'),
+            hookFormula: 'E se...',
+          },
+        ),
+      ).rejects.toThrow(/escapes dataDir/i);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -126,7 +126,8 @@ export async function writeScriptAndStoryboard(
 ): Promise<WriteScriptOutput> {
   const input = writeScriptInputSchema.parse(rawInput);
 
-  const researchRaw = await fs.promises.readFile(input.researchPath, 'utf8');
+  const researchPath = deps.store.resolvePathInsideDataDir(input.researchPath);
+  const researchRaw = await fs.promises.readFile(researchPath, 'utf8');
   const research = researchFileSchema.parse(JSON.parse(researchRaw)) as ResearchDossier;
 
   if (!deps.repo.getRun(input.runId)) {
@@ -143,7 +144,8 @@ export async function writeScriptAndStoryboard(
 
   let previousScriptRaw: string | undefined;
   if (input.previousScriptPath) {
-    previousScriptRaw = await fs.promises.readFile(input.previousScriptPath, 'utf8');
+    const previousScriptPath = deps.store.resolvePathInsideDataDir(input.previousScriptPath);
+    previousScriptRaw = await fs.promises.readFile(previousScriptPath, 'utf8');
   }
 
   const prompt = buildScriptPrompt({

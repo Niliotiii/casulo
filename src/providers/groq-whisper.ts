@@ -106,11 +106,15 @@ export async function transcribeWordTimestamps(
       const json = await response.json();
       const parsed = groqResponseSchema.parse(json);
       const mapped: WordTimestamp[] = parsed.words
-        .map((item) => ({
-          word: item.word.trim(),
-          startSec: Math.max(0, item.start),
-          endSec: Math.max(item.start, item.end),
-        }))
+        .map((item) => {
+          const startSec = Math.max(0, item.start);
+          const endSec = Math.max(startSec, item.end);
+          return {
+            word: item.word.trim(),
+            startSec,
+            endSec,
+          };
+        })
         .filter((item) => item.word.length > 0);
 
       if (mapped.length === 0) {

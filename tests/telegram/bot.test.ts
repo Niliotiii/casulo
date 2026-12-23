@@ -397,6 +397,37 @@ describe('Telegram bot, webhook security, and HTTP entrypoint', () => {
     );
   });
 
+  it('clears pendingRevisionRunId when approving or discarding that run', async () => {
+    const h = await setupHarness();
+    cleanups.push(async () => {
+      h.db.close();
+      await fs.rm(h.tmpDir, { recursive: true, force: true });
+    });
+
+    const run = h.repo.createRun({
+      id: 'run_clear',
+      slotKey: '2026-12-23#1',
+      status: 'AWAITING_APPROVAL',
+      category: 'ciencia',
+    });
+    h.orchestrator.approveAndPublishRun.mockResolvedValue({ ...run, status: 'PUBLISHED' });
+    h.orchestrator.discardRun.mockResolvedValue({
+      discarded: { ...run, status: 'DISCARDED' },
+      replacement: null,
+      capReached: true,
+    });
+
+    await h.controller.bot.handleUpdate(callbackUpdate(60, OWNER_CHAT_ID, 'revise:run_clear'));
+    await h.controller.bot.handleUpdate(callbackUpdate(61, OWNER_CHAT_ID, 'approve:run_clear'));
+    await h.controller.bot.handleUpdate(textUpdate(62, OWNER_CHAT_ID, 'texto solto'));
+    expect(h.orchestrator.reviseRun).not.toHaveBeenCalled();
+
+    await h.controller.bot.handleUpdate(callbackUpdate(63, OWNER_CHAT_ID, 'revise:run_clear'));
+    await h.controller.bot.handleUpdate(callbackUpdate(64, OWNER_CHAT_ID, 'discard:run_clear'));
+    await h.controller.bot.handleUpdate(textUpdate(65, OWNER_CHAT_ID, 'outro texto solto'));
+    expect(h.orchestrator.reviseRun).not.toHaveBeenCalled();
+  });
+
   it('replies with YouTube Studio 1-tap link when status is UPLOADED_PRIVATE', async () => {
     const h = await setupHarness();
     cleanups.push(async () => {
@@ -544,6 +575,11 @@ describe('Telegram bot, webhook security, and HTTP entrypoint', () => {
           sourceTitle: 'NASA Science',
           sourceUrl: 'https://science.nasa.gov/moon/',
         },
+        {
+          claim: 'URL não-HTTP deve virar texto puro.',
+          sourceTitle: 'Fonte suspeita',
+          sourceUrl: 'javascript:alert(1)',
+        },
       ],
     });
     await h.store.writeJson(runId, 'captions.json', {
@@ -570,7 +606,9 @@ describe('Telegram bot, webhook security, and HTTP entrypoint', () => {
     expect(text).toContain('E se...');
     expect(text).toContain('Sem a Lua, as marés colapsariam em horas.');
     expect(text).toContain('42.3s');
-    expect(text).toContain('https://science.nasa.gov/moon/');
+    expect(text).toContain('<a href="https://science.nasa.gov/moon/">NASA Science</a>');
+    expect(text).toContain('Fonte suspeita (javascript:alert(1))');
+    expect(text).not.toContain('<a href="javascript:alert(1)"');
     expect(text).toContain('suspense-01');
     expect(text).toContain('gemini-2.5-flash');
     expect(text).toContain('0.254');

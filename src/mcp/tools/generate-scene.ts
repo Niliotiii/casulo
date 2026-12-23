@@ -88,6 +88,9 @@ export async function generateSceneVisual(
     };
   }
 
+  const videoPath = deps.store.getScenePath(input.runId, input.sceneIndex, 'mp4');
+  await fs.promises.rm(videoPath, { force: true });
+
   deps.repo.addCost(input.runId, estimatedCostUsd);
 
   return {

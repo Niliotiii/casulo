@@ -176,4 +176,78 @@ describe('CasuloRepository & ArtifactStore', () => {
     expect(fs.existsSync(store.getRunDir('old_run'))).toBe(false);
     expect(repo.getRun('old_run')).not.toBeNull();
   });
+
+  it('supports atomic transitionRunStatus, deleteSetting, and persisted rejected topics', () => {
+    const db = openDatabase(':memory:');
+    const repo = new CasuloRepository(db);
+
+    repo.createRun({
+      id: 'run_tx',
+      slotKey: '2026-12-23#1',
+      status: 'AWAITING_APPROVAL',
+      category: 'ciencia',
+      topic: 'Tema rejeitado no restart',
+    });
+
+    // Wrong source status returns null and leaves row untouched
+    expect(repo.transitionRunStatus('run_tx', ['FAILED'], 'DISCARDED')).toBeNull();
+    expect(repo.transitionRunStatus('run_tx', [], 'DISCARDED')).toBeNull();
+    expect(repo.transitionRunStatus('missing', ['AWAITING_APPROVAL'], 'APPROVED')).toBeNull();
+    expect(repo.getRun('run_tx')?.status).toBe('AWAITING_APPROVAL');
+
+    // Matching source status transitions atomically and applies extraPatch
+    const approved = repo.transitionRunStatus('run_tx', ['AWAITING_APPROVAL'], 'APPROVED', {
+      lastError: null,
+      overridesJson: { animateAi: false },
+    });
+    expect(approved?.status).toBe('APPROVED');
+    expect(approved?.overridesJson).toEqual({ animateAi: false });
+
+    // Second transition from AWAITING_APPROVAL loses the race
+    expect(repo.transitionRunStatus('run_tx', ['AWAITING_APPROVAL'], 'REVISING')).toBeNull();
+    expect(repo.getRun('run_tx')?.status).toBe('APPROVED');
+
+    // Rejected topics persist even when runs.topic is overwritten
+    repo.recordRejectedTopic('Tema rejeitado no restart');
+    repo.recordRejectedTopic('   ');
+    repo.recordRejectedTopic('Tema rejeitado no restart');
+    repo.updateRun('run_tx', { topic: 'Novo tema substituto' });
+    const usedTopics = repo.listUsedTopics(10);
+    expect(usedTopics).toContain('Tema rejeitado no restart');
+    expect(usedTopics).toContain('Novo tema substituto');
+    expect(usedTopics.filter((t) => t === 'Tema rejeitado no restart')).toHaveLength(1);
+
+    // deleteSetting removes the key completely
+    repo.setSetting('temp_key', 'value');
+    expect(repo.getSetting('temp_key')).toBe('value');
+    repo.deleteSetting('temp_key');
+    expect(repo.getSetting('temp_key')).toBeNull();
+  });
+
+  it('rejects path traversal in ArtifactStore getRunDir, json helpers, and resolvePathInsideDataDir', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'casulo-store-sec-'));
+    tmpDirs.push(dir);
+    const store = new ArtifactStore(dir);
+
+    for (const badId of ['', '.', '..', '../escape', 'a/b', 'a\\b', 'bad\0id']) {
+      expect(() => store.getRunDir(badId)).toThrow();
+    }
+
+    const insidePath = path.join(dir, 'runs', 'ok_run', 'research.json');
+    expect(store.resolvePathInsideDataDir(insidePath)).toBe(path.resolve(insidePath));
+
+    for (const badPath of [
+      '',
+      dir,
+      path.join(dir, '..', 'outside.json'),
+      `${dir}-sibling/secret.json`,
+      '/etc/passwd',
+      'runs/ok_run/\0secret.json',
+    ]) {
+      expect(() => store.resolvePathInsideDataDir(badPath)).toThrow();
+    }
+
+    await expect(store.writeJson('ok_run', '../../escape.json', { bad: true })).rejects.toThrow();
+    await expect(store.readJson('ok_run', '../../escape.json')).rejects.toThrow();
+  });
 });

@@ -224,6 +224,7 @@ async function bootstrap(): Promise<void> {
     if (config.telegramMode === 'polling') {
       await telegram.bot.stop();
     }
+    server.closeIdleConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await mcpClient.close();
     db.close();

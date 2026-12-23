@@ -9,7 +9,7 @@ import type { z } from 'zod';
 import { loadConfig } from '../config.js';
 import { CasuloRepository } from '../db/repository.js';
 import { openDatabase } from '../db/schema.js';
-import { FalVideoAnimator } from '../providers/fal-video.js';
+import { FalVideoAnimator, type VideoAnimator } from '../providers/fal-video.js';
 import { GeminiProvider } from '../providers/gemini.js';
 import { GeminiTtsProvider, type TtsProvider } from '../providers/tts.js';
 import { YouTubePublisher } from '../providers/youtube.js';
@@ -55,7 +55,7 @@ export interface McpToolDeps {
   musicDir: string;
   notifyOwner: ApprovalNotifier;
   groqApiKey?: string;
-  videoAnimator?: FalVideoAnimator | null;
+  videoAnimator?: VideoAnimator | null;
   llmModel?: string;
   probeDuration?: (audioPath: string) => Promise<number>;
   renderVideo?: RenderShortDeps['renderVideo'];

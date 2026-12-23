@@ -105,6 +105,21 @@ describe('MCP production tools (narration, scene visual, render)', () => {
       }),
     );
     expect(repo.getRun('run-scene-1')?.estimatedCostUsd).toBeCloseTo(0.039 * 2 + 0.15, 5);
+
+    // Regenerating with animateAi: false removes stale scene-3.mp4 so the new PNG is used
+    const imgAgain = await generateSceneVisual(
+      { repo, store, gemini: gemini as never, videoAnimator },
+      {
+        runId: 'run-scene-1',
+        sceneIndex: 3,
+        visualPrompt: 'Cidade futurista estática',
+        aspectRatio: '9:16',
+        animateAi: false,
+      },
+    );
+    expect(imgAgain.assetType).toBe('image');
+    expect(fs.existsSync(scene3Mp4Path)).toBe(false);
+    expect(fs.existsSync(scene3PngPath)).toBe(true);
   });
 
   it('generateNarration synthesizes WAV, persists captions.json, updates cost, and flags durationWarning outside 22-40s', async () => {

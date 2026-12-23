@@ -551,6 +551,8 @@ describe('PipelineOrchestrator', () => {
       status: 'PUBLISHED',
       updatedAt: '2026-12-01T00:00:00.000Z',
     });
+    h.repo.setSetting('run:expired_run:music_track', 'track-1');
+    h.repo.setSetting('run:expired_run:pending_revision', '{"targetVersion":2}');
     await h.store.writeJson('expired_run', 'research.json', { ok: true });
 
     scheduler.start();
@@ -558,6 +560,8 @@ describe('PipelineOrchestrator', () => {
       const removed = await scheduler.runCleanup('2026-12-23T03:00:00.000Z');
       expect(removed).toBe(1);
       expect(fs.existsSync(h.store.getRunDir('expired_run'))).toBe(false);
+      expect(h.repo.getSetting('run:expired_run:music_track')).toBeNull();
+      expect(h.repo.getSetting('run:expired_run:pending_revision')).toBeNull();
     } finally {
       scheduler.stop();
     }
@@ -756,5 +760,186 @@ describe('PipelineOrchestrator', () => {
     // Ensure prompt instruction was not duplicated on retry
     const matches = String(h.calls[0]?.args.visualPrompt).match(/Mais fumaça dramática/g);
     expect(matches).toHaveLength(1);
+    expect(h.repo.getSetting(`run:${run!.id}:pending_revision`)).toBeNull();
+  });
+
+  it('prevents duplicate YouTube uploads and enforces strict atomic transition guards', async () => {
+    const h = createHarness();
+    cleanups.push({ db: h.db, tmpDir: h.tmpDir });
+
+    const run = await h.orchestrator.startScheduledRun('2026-12-23#1');
+    expect(run!.status).toBe('AWAITING_APPROVAL');
+
+    // Concurrent double-tap approve must only call publish_youtube_short once
+    h.calls.length = 0;
+    const outcomes = await Promise.allSettled([
+      h.orchestrator.approveAndPublishRun(run!.id),
+      h.orchestrator.approveAndPublishRun(run!.id),
+    ]);
+    expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
+    expect(outcomes.filter((o) => o.status === 'rejected')).toHaveLength(1);
+    expect(h.calls.filter((c) => c.name === 'publish_youtube_short')).toHaveLength(1);
+
+    // PUBLISHING status must reject approve/revise/discard without corrupting status to FAILED
+    const inflight = h.repo.createRun({
+      id: 'run_publishing',
+      slotKey: '2026-12-23#2',
+      status: 'PUBLISHING',
+      category: 'ciencia',
+    });
+    h.calls.length = 0;
+    await expect(h.orchestrator.approveAndPublishRun(inflight.id)).rejects.toThrow(
+      /only AWAITING_APPROVAL/i,
+    );
+    await expect(h.orchestrator.reviseRun(inflight.id, 'muda')).rejects.toThrow(
+      /only AWAITING_APPROVAL/i,
+    );
+    await expect(h.orchestrator.discardRun(inflight.id)).rejects.toThrow(
+      /only AWAITING_APPROVAL or FAILED/i,
+    );
+    expect(h.repo.getRun(inflight.id)?.status).toBe('PUBLISHING');
+    expect(h.calls).toHaveLength(0);
+
+    // FAILED run CAN be discarded, while PENDING run cannot
+    const failedRun = h.repo.createRun({
+      id: 'run_failed_disc',
+      slotKey: '2026-12-23#3',
+      replacementCount: 2,
+      status: 'FAILED',
+      category: 'financas',
+    });
+    const discardedFailed = await h.orchestrator.discardRun(failedRun.id);
+    expect(discardedFailed.discarded.status).toBe('DISCARDED');
+
+    const pendingRun = h.repo.createRun({
+      id: 'run_pending',
+      slotKey: '2026-12-23#4',
+      status: 'PENDING',
+      category: 'historia',
+    });
+    await expect(h.orchestrator.discardRun(pendingRun.id)).rejects.toThrow(
+      /only AWAITING_APPROVAL or FAILED/i,
+    );
+  });
+
+  it('handles animateAi override transitions without forceImageOnly masking and cleans scenes on full_restart while preserving rejected topic', async () => {
+    const h = createHarness();
+    cleanups.push({ db: h.db, tmpDir: h.tmpDir });
+
+    const run = await h.orchestrator.startScheduledRun('2026-12-23#1');
+    const originalTopic = run!.topic!;
+
+    // Persist animateAi: false globally
+    h.setNextRevisionPlan({ target: 'scenes_only', overrides: { animateAi: false } });
+    await h.orchestrator.reviseRun(run!.id, 'sem vídeo IA');
+
+    // render_only keeps forceImageOnly: true
+    h.calls.length = 0;
+    h.setNextRevisionPlan({ target: 'render_only', changeMusicTrack: true });
+    await h.orchestrator.reviseRun(run!.id, 'troca a trilha');
+    expect(h.calls.find((c) => c.name === 'render_short')?.args.forceImageOnly).toBe(true);
+
+    // Partial scenes_only with animateAi: true must NOT pass forceImageOnly: true
+    h.calls.length = 0;
+    h.setNextRevisionPlan({
+      target: 'scenes_only',
+      sceneIndices: [2],
+      overrides: { animateAi: true },
+    });
+    await h.orchestrator.reviseRun(run!.id, 'anima a cena 2');
+    const renderCall = h.calls.find((c) => c.name === 'render_short');
+    expect(renderCall?.args.forceImageOnly).toBeUndefined();
+
+    // Seed an orphan scene-6.mp4 and verify full_restart cleans scenes/ and preserves rejected topic
+    const orphanPath = h.store.getScenePath(run!.id, 6, 'mp4');
+    fs.writeFileSync(orphanPath, 'stale-orphan-mp4');
+    const scene1Mp4 = h.store.getScenePath(run!.id, 1, 'mp4');
+    fs.writeFileSync(scene1Mp4, 'stale-scene-1-mp4');
+
+    h.calls.length = 0;
+    h.setNextRevisionPlan({ target: 'full_restart' });
+    const restarted = await h.orchestrator.reviseRun(run!.id, 'troca tudo');
+    expect(restarted.topic).not.toBe(originalTopic);
+    expect(h.repo.listUsedTopics(100)).toContain(originalTopic);
+    const pickCall = h.calls.find((c) => c.name === 'pick_topic');
+    expect(pickCall?.args.excludeTopicIds).toEqual(expect.arrayContaining([run!.id, originalTopic]));
+    expect(fs.existsSync(orphanPath)).toBe(false);
+    expect(fs.existsSync(scene1Mp4)).toBe(false);
+  });
+
+  it('regenerates new or changed scenes and removes orphans during script_revision when scene count changes', async () => {
+    const h = createHarness();
+    cleanups.push({ db: h.db, tmpDir: h.tmpDir });
+
+    const run = await h.orchestrator.startScheduledRun('2026-12-23#1');
+
+    // Expand 5 -> 6 scenes and change scene 4 prompt while plan.sceneIndices only lists [2]
+    const expandedScript: ScriptStoryboard = {
+      ...makeScript(),
+      scenes: [
+        { index: 1, durationSec: 5, visualPrompt: 'Scene 1 prompt', cameraMotion: 'zoom_in' },
+        { index: 2, durationSec: 5, visualPrompt: 'Scene 2 prompt', cameraMotion: 'pan_left' },
+        { index: 3, durationSec: 5, visualPrompt: 'Scene 3 prompt', cameraMotion: 'zoom_out' },
+        { index: 4, durationSec: 5, visualPrompt: 'Scene 4 UPDATED', cameraMotion: 'pan_right' },
+        { index: 5, durationSec: 5, visualPrompt: 'Scene 5 prompt', cameraMotion: 'diagonal_drift' },
+        { index: 6, durationSec: 5, visualPrompt: 'Scene 6 NEW', cameraMotion: 'zoom_in' },
+      ],
+    };
+
+    const origImpl = h.callTool.getMockImplementation()!;
+    h.callTool.mockImplementation(async (name: string, args: Record<string, unknown> = {}) => {
+      if (name === 'write_script_and_storyboard') {
+        const scriptPath = await h.store.writeJson(String(args.runId), 'script.json', expandedScript);
+        return { ...expandedScript, scriptPath, estimatedCostUsd: 0.01 };
+      }
+      return origImpl(name, args);
+    });
+
+    h.calls.length = 0;
+    h.setNextRevisionPlan({ target: 'script_revision', sceneIndices: [2] });
+    await h.orchestrator.reviseRun(run!.id, 'expande o roteiro');
+    const generatedIndices = h.calls
+      .filter((c) => c.name === 'generate_scene_visual')
+      .map((c) => c.args.sceneIndex);
+    expect(generatedIndices).toEqual([2, 4, 6]);
+    expect(fs.existsSync(h.store.getScenePath(run!.id, 6, 'png'))).toBe(true);
+
+    // Shrink 6 -> 5 scenes and verify orphan scene-6 files are removed
+    const shrunkScript = makeScript();
+    h.callTool.mockImplementation(async (name: string, args: Record<string, unknown> = {}) => {
+      if (name === 'write_script_and_storyboard') {
+        const scriptPath = await h.store.writeJson(String(args.runId), 'script.json', shrunkScript);
+        return { ...shrunkScript, scriptPath, estimatedCostUsd: 0.01 };
+      }
+      return origImpl(name, args);
+    });
+    fs.writeFileSync(h.store.getScenePath(run!.id, 6, 'mp4'), 'orphan-mp4');
+
+    h.setNextRevisionPlan({ target: 'script_revision', sceneIndices: [1] });
+    await h.orchestrator.reviseRun(run!.id, 'encurta o roteiro');
+    expect(fs.existsSync(h.store.getScenePath(run!.id, 6, 'png'))).toBe(false);
+    expect(fs.existsSync(h.store.getScenePath(run!.id, 6, 'mp4'))).toBe(false);
+  });
+
+  it('sets BACKLOG_ALERT_SENT_KEY only after notifyOwnerAlert resolves', async () => {
+    const h = createHarness();
+    cleanups.push({ db: h.db, tmpDir: h.tmpDir });
+
+    for (let i = 1; i <= 6; i += 1) {
+      h.repo.createRun({
+        id: `backlog_${i}`,
+        slotKey: `2026-12-22#${i}`,
+        status: 'AWAITING_APPROVAL',
+        category: 'ciencia',
+      });
+    }
+
+    h.notifyOwnerAlert.mockRejectedValueOnce(new Error('Telegram down'));
+    await expect(h.orchestrator.startScheduledRun('2026-12-23#1')).rejects.toThrow('Telegram down');
+    expect(h.repo.getSetting('backlog_alert_sent')).toBeNull();
+
+    await expect(h.orchestrator.startScheduledRun('2026-12-23#2')).resolves.toBeNull();
+    expect(h.repo.getSetting('backlog_alert_sent')).toBe('true');
+    expect(h.notifyOwnerAlert).toHaveBeenCalledTimes(2);
   });
 });

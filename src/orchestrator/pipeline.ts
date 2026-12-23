@@ -18,6 +18,7 @@ import type {
   RevisionPlan,
   RunOverrides,
   RunRecord,
+  RunStatus,
   ScenePlan,
   ScriptStoryboard,
 } from '../types.js';
@@ -40,6 +41,7 @@ interface PendingRevisionState {
   feedbackText: string;
   completedStages: PendingRevisionStage[];
   completedSceneIndices: number[];
+  previousScenePrompts?: Record<string, string>;
   researchPath?: string;
   pickedAngle?: string;
   excludeTrackId?: string;
@@ -115,8 +117,6 @@ function selectScenes(scenes: ScenePlan[], sceneIndices?: number[]): ScenePlan[]
   return sorted.filter((scene) => wanted.has(scene.index));
 }
 
-const TERMINAL_STATUSES = new Set(['PUBLISHED', 'UPLOADED_PRIVATE', 'DISCARDED']);
-
 export interface PipelineOrchestratorDeps {
   mcp: InternalMcpClient;
   repo: CasuloRepository;
@@ -145,10 +145,10 @@ export class PipelineOrchestrator {
     const pendingCount = this.deps.repo.countByStatus('AWAITING_APPROVAL');
     if (pendingCount >= this.deps.config.maxPendingApprovals) {
       if (this.deps.repo.getSetting(BACKLOG_ALERT_SENT_KEY) !== 'true') {
-        this.deps.repo.setSetting(BACKLOG_ALERT_SENT_KEY, 'true');
         await this.deps.notifyOwnerAlert?.(
           `Fila de aprovação atingiu ${pendingCount} vídeos pendentes (limite: ${this.deps.config.maxPendingApprovals}). Geração agendada pausada automaticamente até o backlog diminuir.`,
         );
+        this.deps.repo.setSetting(BACKLOG_ALERT_SENT_KEY, 'true');
       }
       return null;
     }
@@ -163,9 +163,17 @@ export class PipelineOrchestrator {
   }
 
   async reviseRun(runId: string, feedbackText: string): Promise<RunRecord> {
-    const run = this.requireRun(runId);
-    if (TERMINAL_STATUSES.has(run.status)) {
-      throw new Error(`Cannot revise run "${runId}" in status ${run.status}`);
+    const claimed = this.deps.repo.transitionRunStatus(
+      runId,
+      ['AWAITING_APPROVAL'],
+      'REVISING',
+      { lastError: null },
+    );
+    if (!claimed) {
+      const current = this.requireRun(runId);
+      throw new Error(
+        `Cannot revise run "${runId}" in status ${current.status}; only AWAITING_APPROVAL runs can be revised`,
+      );
     }
 
     try {
@@ -173,16 +181,16 @@ export class PipelineOrchestrator {
       const plan = await planRevision(this.deps.gemini, {
         feedback: feedbackText,
         script,
-        llmModel: run.overridesJson?.llmModel ?? this.deps.config.defaultLlmModel,
+        llmModel: claimed.overridesJson?.llmModel ?? this.deps.config.defaultLlmModel,
       });
 
-      const nextVersion = run.version + 1;
-      const persistedOverrides = mergeRevisionOverrides(run.overridesJson, plan);
+      const nextVersion = claimed.version + 1;
+      const persistedOverrides = mergeRevisionOverrides(claimed.overridesJson, plan);
       const sceneOverrides = buildSceneOverrides(persistedOverrides, plan);
       const excludeTrackId =
         plan.changeMusicTrack && !plan.overrides?.musicTrackId
           ? (this.deps.repo.getSetting(musicTrackSettingKey(runId)) ??
-            run.overridesJson?.musicTrackId ??
+            claimed.overridesJson?.musicTrackId ??
             undefined)
           : undefined;
 
@@ -220,12 +228,18 @@ export class PipelineOrchestrator {
   }
 
   async approveAndPublishRun(runId: string): Promise<RunRecord> {
-    const run = this.requireRun(runId);
-    if (TERMINAL_STATUSES.has(run.status)) {
-      throw new Error(`Cannot approve run "${runId}" in status ${run.status}`);
+    const claimed = this.deps.repo.transitionRunStatus(
+      runId,
+      ['AWAITING_APPROVAL'],
+      'APPROVED',
+      { lastError: null },
+    );
+    if (!claimed) {
+      const current = this.requireRun(runId);
+      throw new Error(
+        `Cannot approve run "${runId}" in status ${current.status}; only AWAITING_APPROVAL runs can be approved`,
+      );
     }
-
-    this.deps.repo.updateRun(runId, { status: 'APPROVED', lastError: null });
     this.syncBacklogAlertFlag();
 
     try {
@@ -249,45 +263,51 @@ export class PipelineOrchestrator {
   }
 
   async discardRun(runId: string): Promise<DiscardRunResult> {
-    const run = this.requireRun(runId);
-    if (TERMINAL_STATUSES.has(run.status)) {
-      throw new Error(`Cannot discard run "${runId}" in status ${run.status}`);
+    const discarded = this.deps.repo.transitionRunStatus(
+      runId,
+      ['AWAITING_APPROVAL', 'FAILED'],
+      'DISCARDED',
+      { lastError: null },
+    );
+    if (!discarded) {
+      const current = this.requireRun(runId);
+      throw new Error(
+        `Cannot discard run "${runId}" in status ${current.status}; only AWAITING_APPROVAL or FAILED runs can be discarded`,
+      );
     }
-
-    const discarded = this.deps.repo.updateRun(runId, {
-      status: 'DISCARDED',
-      lastError: null,
-    });
     this.clearPendingRevision(runId);
     this.syncBacklogAlertFlag();
 
-    if (run.replacementCount >= this.deps.config.maxAutoReplacementsPerSlot) {
+    if (discarded.replacementCount >= this.deps.config.maxAutoReplacementsPerSlot) {
       await this.deps.notifyOwnerAlert?.(
-        `Limite de substituições automáticas atingido (${this.deps.config.maxAutoReplacementsPerSlot}) para o slot ${run.slotKey}. Nenhuma nova tentativa será iniciada automaticamente.`,
+        `Limite de substituições automáticas atingido (${this.deps.config.maxAutoReplacementsPerSlot}) para o slot ${discarded.slotKey}. Nenhuma nova tentativa será iniciada automaticamente.`,
       );
       return { discarded, replacement: null, capReached: true };
     }
 
     const replacement = await this.executeNewRun({
-      slotKey: run.slotKey,
-      replacementCount: run.replacementCount + 1,
-      excludeTopicIds: [run.id],
+      slotKey: discarded.slotKey,
+      replacementCount: discarded.replacementCount + 1,
+      excludeTopicIds: [discarded.id],
     });
 
     return { discarded, replacement, capReached: false };
   }
 
   async retryFailedRun(runId: string): Promise<RunRecord> {
-    let run = this.requireRun(runId);
-    if (run.status !== 'FAILED') {
+    const pendingRevision = this.loadPendingRevision(runId);
+    const nextStatus: RunStatus = pendingRevision ? 'REVISING' : 'RESEARCHING';
+    let run = this.deps.repo.transitionRunStatus(runId, ['FAILED'], nextStatus, {
+      lastError: null,
+    });
+    if (!run) {
+      const current = this.requireRun(runId);
       throw new Error(
-        `Cannot retry run "${runId}" in status ${run.status}; only FAILED runs can be retried`,
+        `Cannot retry run "${runId}" in status ${current.status}; only FAILED runs can be retried`,
       );
     }
 
-    const pendingRevision = this.loadPendingRevision(runId);
     if (pendingRevision) {
-      this.deps.repo.updateRun(runId, { status: 'REVISING', lastError: null });
       try {
         return await this.executeRevision(runId, pendingRevision);
       } catch (err) {
@@ -409,7 +429,13 @@ export class PipelineOrchestrator {
     switch (plan.target) {
       case 'render_only': {
         if (!isDone('render')) {
-          await this.renderShortStage(runId, targetVersion, persistedOverrides, pending.excludeTrackId);
+          await this.renderShortStage(
+            runId,
+            targetVersion,
+            persistedOverrides,
+            pending.excludeTrackId,
+            plan,
+          );
           markDone('render');
         }
         break;
@@ -451,7 +477,13 @@ export class PipelineOrchestrator {
         }
 
         if (!isDone('render')) {
-          await this.renderShortStage(runId, targetVersion, persistedOverrides, pending.excludeTrackId);
+          await this.renderShortStage(
+            runId,
+            targetVersion,
+            persistedOverrides,
+            pending.excludeTrackId,
+            plan,
+          );
           markDone('render');
         }
         break;
@@ -463,7 +495,13 @@ export class PipelineOrchestrator {
           markDone('narration');
         }
         if (!isDone('render')) {
-          await this.renderShortStage(runId, targetVersion, persistedOverrides, pending.excludeTrackId);
+          await this.renderShortStage(
+            runId,
+            targetVersion,
+            persistedOverrides,
+            pending.excludeTrackId,
+            plan,
+          );
           markDone('render');
         }
         break;
@@ -484,6 +522,21 @@ export class PipelineOrchestrator {
 
         let activeScript: ScriptStoryboard;
         if (!isDone('script')) {
+          if (!pending.previousScenePrompts) {
+            try {
+              const prevScript = await this.deps.store.readJson<ScriptStoryboard>(
+                runId,
+                'script.json',
+              );
+              pending.previousScenePrompts = Object.fromEntries(
+                prevScript.scenes.map((scene) => [String(scene.index), scene.visualPrompt]),
+              );
+            } catch {
+              pending.previousScenePrompts = {};
+            }
+            this.savePendingRevision(runId, pending);
+          }
+
           activeScript = await this.deps.mcp.callTool<WriteScriptOutput>(
             'write_script_and_storyboard',
             {
@@ -506,24 +559,57 @@ export class PipelineOrchestrator {
         }
 
         if (!isDone('scenes')) {
-          const pendingScenes = selectScenes(activeScript.scenes, plan.sceneIndices).filter(
-            (scene) => !pending.completedSceneIndices.includes(scene.index),
-          );
+          const previousPromptByIndex = pending.previousScenePrompts ?? {};
+          const requestedIndices = new Set(plan.sceneIndices ?? []);
+          const regenerateAll = requestedIndices.size === 0;
+          const pendingScenes = selectScenes(activeScript.scenes).filter((scene) => {
+            if (pending.completedSceneIndices.includes(scene.index)) {
+              return false;
+            }
+            if (regenerateAll || requestedIndices.has(scene.index)) {
+              return true;
+            }
+            const pngPath = this.deps.store.getScenePath(runId, scene.index, 'png');
+            const mp4Path = this.deps.store.getScenePath(runId, scene.index, 'mp4');
+            const hasAsset =
+              sceneOverrides.animateAi === true
+                ? this.deps.store.exists(mp4Path)
+                : this.deps.store.exists(pngPath) || this.deps.store.exists(mp4Path);
+            if (!hasAsset) {
+              return true;
+            }
+            const prevPrompt = previousPromptByIndex[String(scene.index)];
+            return prevPrompt === undefined || prevPrompt !== scene.visualPrompt;
+          });
           await this.generateScenesStage(runId, pendingScenes, sceneOverrides, markSceneDone);
+          await this.deps.store.removeOrphanSceneFiles(
+            runId,
+            activeScript.scenes.map((scene) => scene.index),
+          );
           markDone('scenes');
         }
 
         if (!isDone('render')) {
-          await this.renderShortStage(runId, targetVersion, persistedOverrides, pending.excludeTrackId);
+          await this.renderShortStage(
+            runId,
+            targetVersion,
+            persistedOverrides,
+            pending.excludeTrackId,
+            plan,
+          );
           markDone('render');
         }
         break;
       }
       case 'full_restart': {
         if (!isDone('pick_topic')) {
+          const previousTopic = run.topic?.trim() || undefined;
+          if (previousTopic) {
+            this.deps.repo.recordRejectedTopic(previousTopic);
+          }
           const picked = await this.deps.mcp.callTool<PickTopicOutput>('pick_topic', {
             category: run.category,
-            excludeTopicIds: [runId],
+            excludeTopicIds: previousTopic ? [runId, previousTopic] : [runId],
           });
 
           run = this.deps.repo.updateRun(runId, {
@@ -572,6 +658,9 @@ export class PipelineOrchestrator {
         }
 
         if (!isDone('scenes')) {
+          if (pending.completedSceneIndices.length === 0) {
+            await this.deps.store.clearScenesDir(runId);
+          }
           const pendingScenes = selectScenes(activeScript.scenes).filter(
             (scene) => !pending.completedSceneIndices.includes(scene.index),
           );
@@ -580,7 +669,13 @@ export class PipelineOrchestrator {
         }
 
         if (!isDone('render')) {
-          await this.renderShortStage(runId, targetVersion, persistedOverrides, pending.excludeTrackId);
+          await this.renderShortStage(
+            runId,
+            targetVersion,
+            persistedOverrides,
+            pending.excludeTrackId,
+            plan,
+          );
           markDone('render');
         }
         break;
@@ -709,14 +804,16 @@ export class PipelineOrchestrator {
     version: number,
     overrides: RunOverrides,
     excludeTrackId?: string,
+    plan?: RevisionPlan,
   ): Promise<RenderShortToolOutput> {
+    const forceImageOnly = overrides.animateAi === false && plan?.overrides?.animateAi !== true;
     const result = await this.deps.mcp.callTool<RenderShortToolOutput>('render_short', {
       runId,
       version,
       ...(overrides.musicTrackId ? { musicTrackId: overrides.musicTrackId } : {}),
       ...(excludeTrackId ? { excludeTrackId } : {}),
       ...(overrides.captionStyle ? { captionStyle: overrides.captionStyle } : {}),
-      ...(overrides.animateAi === false ? { forceImageOnly: true } : {}),
+      ...(forceImageOnly ? { forceImageOnly: true } : {}),
     });
 
     if (result.musicTrackUsed) {
@@ -758,7 +855,7 @@ export class PipelineOrchestrator {
   }
 
   private clearPendingRevision(runId: string): void {
-    this.deps.repo.setSetting(pendingRevisionSettingKey(runId), '');
+    this.deps.repo.deleteSetting(pendingRevisionSettingKey(runId));
   }
 
   private syncBacklogAlertFlag(currentPendingCount?: number): void {

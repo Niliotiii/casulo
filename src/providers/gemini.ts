@@ -2,6 +2,7 @@ import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
 import type { Category, FactItem, ResearchDossier } from '../types.js';
 import { withRetry } from '../utils/retry.js';
+import { isHttpUrl } from '../utils/url.js';
 
 export interface GeminiProviderOptions {
   defaultLlmModel?: string;
@@ -164,20 +165,26 @@ export class GeminiProvider {
           title: chunk.web?.title?.trim() || '',
           uri: chunk.web?.uri?.trim() || '',
         }))
-        .filter((chunk) => chunk.uri.length > 0) ?? [];
+        .filter((chunk) => isHttpUrl(chunk.uri)) ?? [];
+
+    if (groundingChunks.length === 0) {
+      throw new Error(
+        `Pesquisa web não retornou fontes verificadas (grounding vazio) para "${input.topic}"`,
+      );
+    }
 
     let fallbackIdx = 0;
     const facts: FactItem[] = parsed.facts.map((fact) => {
       let sourceUrl = fact.sourceUrl.trim();
       let sourceTitle = fact.sourceTitle.trim();
-      if (!sourceUrl && groundingChunks.length > 0) {
+      if (!isHttpUrl(sourceUrl)) {
         const chunk = groundingChunks[fallbackIdx % groundingChunks.length]!;
         fallbackIdx += 1;
         sourceUrl = chunk.uri;
         if (!sourceTitle) {
           sourceTitle = chunk.title || chunk.uri;
         }
-      } else if (sourceUrl && !sourceTitle) {
+      } else if (!sourceTitle) {
         const matchingChunk = groundingChunks.find((c) => c.uri === sourceUrl);
         sourceTitle = matchingChunk?.title || sourceUrl;
       }

@@ -4,6 +4,9 @@ import type { CasuloRepository } from '../../db/repository.js';
 import type { ArtifactStore } from '../../storage/artifacts.js';
 import type { GeminiProvider } from '../../providers/gemini.js';
 import { estimateCostUsd } from '../../utils/cost.js';
+import { isHttpUrl } from '../../utils/url.js';
+
+export { isHttpUrl };
 
 export const researchTopicInputSchema = z.object({
   runId: z.string().min(1),
@@ -52,9 +55,12 @@ export async function researchTopic(
     model: input.llmModel,
   });
 
-  const validFacts = dossier.facts.filter(
-    (fact) => fact.claim.trim().length > 0 && fact.sourceUrl.trim().length > 0,
-  );
+  const validFacts = dossier.facts
+    .filter((fact) => fact.claim.trim().length > 0 && isHttpUrl(fact.sourceUrl))
+    .map((fact) => ({
+      ...fact,
+      sourceUrl: fact.sourceUrl.trim(),
+    }));
 
   if (validFacts.length < MIN_VERIFIABLE_FACTS) {
     throw new Error(

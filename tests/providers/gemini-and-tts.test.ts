@@ -41,6 +41,70 @@ describe('GeminiProvider', () => {
     });
   });
 
+  it('rejects researchWithSearch when Google Search grounding returns no valid http(s) chunks and backfills invalid fact URLs', async () => {
+    const emptyGroundingClient = {
+      models: {
+        generateContent: vi.fn().mockResolvedValue({
+          text: '{"facts":[{"claim":"Fato","sourceUrl":"https://example.com/fake"}],"summary":"Resumo"}',
+          candidates: [{ groundingMetadata: { groundingChunks: [] } }],
+        }),
+      },
+    };
+    const emptyProvider = new GeminiProvider('test-key', { client: emptyGroundingClient as never });
+    await expect(
+      emptyProvider.researchWithSearch({ topic: 'Tema sem busca', category: 'ciencia' }),
+    ).rejects.toThrow(/grounding vazio/i);
+
+    const invalidChunkClient = {
+      models: {
+        generateContent: vi.fn().mockResolvedValue({
+          text: '{"facts":[{"claim":"Fato","sourceUrl":"javascript:alert(1)"}],"summary":"Resumo"}',
+          candidates: [
+            {
+              groundingMetadata: {
+                groundingChunks: [
+                  { web: { title: 'Ruim', uri: 'ftp://example.com/x' } },
+                ],
+              },
+            },
+          ],
+        }),
+      },
+    };
+    const invalidChunkProvider = new GeminiProvider('test-key', {
+      client: invalidChunkClient as never,
+    });
+    await expect(
+      invalidChunkProvider.researchWithSearch({ topic: 'Tema inválido', category: 'ciencia' }),
+    ).rejects.toThrow(/grounding vazio/i);
+
+    const backfillClient = {
+      models: {
+        generateContent: vi.fn().mockResolvedValue({
+          text: '{"facts":[{"claim":"Fato B","sourceUrl":"javascript:alert(1)"}],"summary":"Resumo"}',
+          candidates: [
+            {
+              groundingMetadata: {
+                groundingChunks: [
+                  { web: { title: 'Fonte Válida', uri: 'https://verified.example/b' } },
+                ],
+              },
+            },
+          ],
+        }),
+      },
+    };
+    const backfillProvider = new GeminiProvider('test-key', { client: backfillClient as never });
+    const dossier = await backfillProvider.researchWithSearch({
+      topic: 'Tema backfill',
+      category: 'ciencia',
+    });
+    expect(dossier.facts[0]).toMatchObject({
+      sourceTitle: 'Fonte Válida',
+      sourceUrl: 'https://verified.example/b',
+    });
+  });
+
   it('validates generateStructuredJson output with zod and returns 1K 9:16 image buffer', async () => {
     const pngBytes = Buffer.from('fake-png-bytes');
     const mockClient = {

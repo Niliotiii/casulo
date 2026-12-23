@@ -42,6 +42,9 @@ describe('FalVideoAnimator', () => {
       });
       expect(buf.equals(expectedMp4)).toBe(true);
       expect(mockFetch).toHaveBeenCalledTimes(5);
+      expect(mockFetch.mock.calls[0]?.[0]).toBe(
+        'https://queue.fal.run/fal-ai/ltx-video/image-to-video',
+      );
     } finally {
       fs.unlinkSync(tmpImg);
     }

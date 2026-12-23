@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { withRetry } from '../utils/retry.js';
 
 const FAL_QUEUE_BASE_URL = 'https://queue.fal.run';
-const DEFAULT_FAL_MODEL = 'fal-ai/ltx-video';
+const DEFAULT_FAL_MODEL = 'fal-ai/ltx-video/image-to-video';
 
 export interface AnimateImageInput {
   imagePath: string;
@@ -134,7 +134,6 @@ export class FalVideoAnimator implements VideoAnimator {
         body: JSON.stringify({
           prompt: input.prompt,
           image_url: imageUrl,
-          ...(input.durationSec !== undefined ? { duration: input.durationSec } : {}),
         }),
       },
       submitResponseSchema,

@@ -11,6 +11,7 @@ export const generateSceneVisualInputSchema = z.object({
   runId: z.string().min(1),
   sceneIndex: z.number().int().positive(),
   visualPrompt: z.string().min(1),
+  motionPrompt: z.string().optional(),
   aspectRatio: z.string().min(1).default('9:16'),
   imageModel: z.string().optional(),
   animateAi: z.boolean().optional().default(false),
@@ -66,7 +67,7 @@ export async function generateSceneVisual(
   if (input.animateAi) {
     const videoBuffer = await deps.videoAnimator!.animateImage({
       imagePath,
-      prompt: input.visualPrompt,
+      prompt: input.motionPrompt?.trim() || input.visualPrompt,
       ...(input.durationSec !== undefined ? { durationSec: input.durationSec } : {}),
       ...(input.videoModel ? { model: input.videoModel } : {}),
     });

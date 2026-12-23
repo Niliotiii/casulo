@@ -77,9 +77,12 @@ export interface ScenePlan {
   visualPrompt: string;
   cameraMotion: CameraMotion;
   overlayEmphasis?: string;
+  animateWithAi?: boolean;
+  motionPrompt?: string;
 }
 
 export interface ScriptStoryboard {
+  titleCard?: string;
   narrationText: string;
   estimatedSeconds: number;
   scenes: ScenePlan[];

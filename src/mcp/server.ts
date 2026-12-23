@@ -250,6 +250,7 @@ export function createDepsFromEnv(env: NodeJS.ProcessEnv = process.env): {
   const tts = new GeminiTtsProvider(config.geminiApiKey, {
     defaultModel: config.defaultTtsModel,
     defaultVoice: config.defaultTtsVoice,
+    defaultTempo: config.ttsTempo,
   });
   const youtube = new YouTubePublisher({
     clientId: config.youtubeClientId,

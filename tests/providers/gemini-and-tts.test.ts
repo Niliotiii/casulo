@@ -324,7 +324,7 @@ describe('GeminiTtsProvider', () => {
       const tts = new GeminiTtsProvider('test-key', { client: mockClient as never });
       const res = await tts.synthesize({ text: 'Teste de voz', outputPath: outPath });
       expect(res.provider).toBe('gemini-tts');
-      expect(res.voice).toBe('Kore');
+      expect(res.voice).toBe('Puck');
       expect(res.durationSec).toBeGreaterThan(0.8);
       expect(fs.existsSync(outPath)).toBe(true);
     } finally {

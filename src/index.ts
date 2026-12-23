@@ -104,6 +104,7 @@ async function bootstrap(): Promise<void> {
   const tts = new GeminiTtsProvider(config.geminiApiKey, {
     defaultModel: config.defaultTtsModel,
     defaultVoice: config.defaultTtsVoice,
+    defaultTempo: config.ttsTempo,
   });
   const youtube = new YouTubePublisher({
     clientId: config.youtubeClientId,

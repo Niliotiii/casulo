@@ -36,6 +36,8 @@ interface RecordedCall {
 function createHarness(opts?: {
   revisionPlan?: RevisionPlan;
   failOnTool?: (call: RecordedCall, calls: RecordedCall[]) => Error | null;
+  envOverrides?: Record<string, string>;
+  scriptOverride?: ScriptStoryboard;
 }) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'casulo-orch-'));
   const db = openDatabase(path.join(tmpDir, 'casulo.db'));
@@ -46,6 +48,7 @@ function createHarness(opts?: {
     TELEGRAM_BOT_TOKEN: 'test-tg',
     TELEGRAM_OWNER_CHAT_ID: '123456',
     DATA_DIR: tmpDir,
+    ...opts?.envOverrides,
   });
 
   const calls: RecordedCall[] = [];
@@ -56,7 +59,7 @@ function createHarness(opts?: {
     changeMusicTrack: true,
   };
 
-  const scriptData = makeScript();
+  const scriptData = opts?.scriptOverride ?? makeScript();
 
   const callTool = vi.fn(async (name: string, args: Record<string, unknown> = {}) => {
     const call: RecordedCall = { name, args };
@@ -941,5 +944,39 @@ describe('PipelineOrchestrator', () => {
     await expect(h.orchestrator.startScheduledRun('2026-12-23#2')).resolves.toBeNull();
     expect(h.repo.getSetting('backlog_alert_sent')).toBe('true');
     expect(h.notifyOwnerAlert).toHaveBeenCalledTimes(2);
+  });
+
+  it('animates only key scenes marked animateWithAi up to maxHybridAiScenes when FAL_API_KEY is set', async () => {
+    const hybridScript: ScriptStoryboard = {
+      titleCard: 'SEUS BANCOS FECHARAM?!',
+      narrationText: 'Você acorda e nenhum banco abre.',
+      estimatedSeconds: 30,
+      musicMood: 'finance',
+      scenes: [
+        { index: 1, durationSec: 4, visualPrompt: 'S1', cameraMotion: 'zoom_in', animateWithAi: true, motionPrompt: 'fast push-in' },
+        { index: 2, durationSec: 4, visualPrompt: 'S2', cameraMotion: 'pan_left', animateWithAi: false },
+        { index: 3, durationSec: 4, visualPrompt: 'S3', cameraMotion: 'zoom_out', animateWithAi: true, motionPrompt: 'dramatic shake' },
+        { index: 4, durationSec: 4, visualPrompt: 'S4', cameraMotion: 'pan_right', animateWithAi: true, motionPrompt: 'orbit' },
+        { index: 5, durationSec: 4, visualPrompt: 'S5', cameraMotion: 'diagonal_drift', animateWithAi: true, motionPrompt: 'zoom out' },
+      ],
+    };
+
+    const h = createHarness({
+      envOverrides: { FAL_API_KEY: 'fal-live-key', MAX_HYBRID_AI_SCENES: '2' },
+      scriptOverride: hybridScript,
+    });
+    cleanups.push({ db: h.db, tmpDir: h.tmpDir });
+
+    await h.orchestrator.startManualRun('financas');
+
+    const sceneCalls = h.calls.filter((c) => c.name === 'generate_scene_visual');
+    expect(sceneCalls).toHaveLength(5);
+    expect(sceneCalls[0]?.args.animateAi).toBe(true);
+    expect(sceneCalls[0]?.args.motionPrompt).toBe('fast push-in');
+    expect(sceneCalls[1]?.args.animateAi).toBeUndefined();
+    expect(sceneCalls[2]?.args.animateAi).toBe(true);
+    // Capped at 2 even though scenes 4 and 5 also requested animateWithAi
+    expect(sceneCalls[3]?.args.animateAi).toBeUndefined();
+    expect(sceneCalls[4]?.args.animateAi).toBeUndefined();
   });
 });

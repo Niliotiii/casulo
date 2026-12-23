@@ -779,17 +779,31 @@ export class PipelineOrchestrator {
     onSceneComplete?: (sceneIndex: number) => void,
   ): Promise<GenerateSceneVisualOutput[]> {
     const results: GenerateSceneVisualOutput[] = [];
+    const hybridAllowed =
+      overrides.animateAi === undefined &&
+      this.deps.config.hybridAiVideoEnabled &&
+      Boolean(this.deps.config.falApiKey);
+    const maxHybrid = this.deps.config.maxHybridAiScenes;
+    let hybridUsed = 0;
+
     for (const scene of scenes) {
+      let animateAi: boolean | undefined = overrides.animateAi;
+      if (animateAi === undefined && hybridAllowed && scene.animateWithAi && hybridUsed < maxHybrid) {
+        animateAi = true;
+        hybridUsed += 1;
+      }
+
       const output = await this.deps.mcp.callTool<GenerateSceneVisualOutput>(
         'generate_scene_visual',
         {
           runId,
           sceneIndex: scene.index,
           visualPrompt: scene.visualPrompt,
+          ...(scene.motionPrompt ? { motionPrompt: scene.motionPrompt } : {}),
           aspectRatio: '9:16',
           durationSec: scene.durationSec,
           ...(overrides.imageModel ? { imageModel: overrides.imageModel } : {}),
-          ...(overrides.animateAi !== undefined ? { animateAi: overrides.animateAi } : {}),
+          ...(animateAi !== undefined ? { animateAi } : {}),
           ...(overrides.videoModel ? { videoModel: overrides.videoModel } : {}),
         },
       );

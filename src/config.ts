@@ -85,7 +85,13 @@ const envSchema = z.object({
     emptyToUndefined,
     z.string().min(1).default('gemini-2.5-flash-preview-tts'),
   ),
-  DEFAULT_TTS_VOICE: z.preprocess(emptyToUndefined, z.string().min(1).default('Kore')),
+  DEFAULT_TTS_VOICE: z.preprocess(emptyToUndefined, z.string().min(1).default('Puck')),
+  TTS_TEMPO: z.preprocess(emptyToUndefined, z.coerce.number().min(0.8).max(1.4).default(1.06)),
+  HYBRID_AI_VIDEO_ENABLED: parseBooleanEnv(true),
+  MAX_HYBRID_AI_SCENES: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().nonnegative().max(10).default(3),
+  ),
 });
 
 export interface AppConfig {
@@ -114,6 +120,9 @@ export interface AppConfig {
   defaultLlmModel: string;
   defaultTtsModel: string;
   defaultTtsVoice: string;
+  ttsTempo: number;
+  hybridAiVideoEnabled: boolean;
+  maxHybridAiScenes: number;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -144,5 +153,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     defaultLlmModel: parsed.DEFAULT_LLM_MODEL,
     defaultTtsModel: parsed.DEFAULT_TTS_MODEL,
     defaultTtsVoice: parsed.DEFAULT_TTS_VOICE,
+    ttsTempo: parsed.TTS_TEMPO,
+    hybridAiVideoEnabled: parsed.HYBRID_AI_VIDEO_ENABLED,
+    maxHybridAiScenes: parsed.MAX_HYBRID_AI_SCENES,
   };
 }

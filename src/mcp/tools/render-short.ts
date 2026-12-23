@@ -136,10 +136,11 @@ export async function renderShort(
     input.excludeTrackId,
   );
 
-  const assContent = generateAssSubtitles(
-    captions.words,
-    resolveCaptionStyleOptions(input.captionStyle),
-  );
+  const styleOpts = resolveCaptionStyleOptions(input.captionStyle);
+  const assContent = generateAssSubtitles(captions.words, {
+    ...styleOpts,
+    ...(script.titleCard ? { titleCard: script.titleCard } : {}),
+  });
   const assPath = path.join(deps.store.getRunDir(input.runId), 'captions.ass');
   await fs.promises.writeFile(assPath, assContent, 'utf8');
 
@@ -150,6 +151,8 @@ export async function renderShort(
     narrationPath,
     assPath,
     musicPath,
+    enableCutSfx: true,
+    enableProceduralBedFallback: true,
     outputPath,
   });
 

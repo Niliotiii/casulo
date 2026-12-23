@@ -16,24 +16,34 @@ export interface CaptionRenderOptions {
   shadow?: number;
   minChunkWords?: number;
   maxChunkWords?: number;
+  uppercase?: boolean;
+  popAnimation?: boolean;
+  titleCard?: string;
+  titleCardDurationSec?: number;
 }
 
-const DEFAULT_OPTIONS: Required<CaptionRenderOptions> = {
+const DEFAULT_OPTIONS: Required<Omit<CaptionRenderOptions, 'titleCard'>> & {
+  titleCard?: string;
+} = {
   playResX: 1080,
   playResY: 1920,
   fontName: 'DejaVu Sans',
-  fontSize: 72,
+  fontSize: 84,
   primaryColor: '&H00FFFFFF',
-  highlightColor: '&H0000FFFF',
+  highlightColor: '&H0000D4FF',
   outlineColor: '&H00000000',
-  backColor: '&H64000000',
+  backColor: '&H80000000',
   marginL: 80,
   marginR: 120,
   marginV: 380,
-  outline: 5,
-  shadow: 2,
+  outline: 7,
+  shadow: 3,
   minChunkWords: 2,
-  maxChunkWords: 4,
+  maxChunkWords: 3,
+  uppercase: true,
+  popAnimation: true,
+  titleCard: undefined,
+  titleCardDurationSec: 2.3,
 };
 
 export function escapeAssText(text: string): string {
@@ -99,6 +109,17 @@ function chunkWords(
   return chunks;
 }
 
+function formatTitleCardText(titleCard: string, highlightColor: string, primaryColor: string): string {
+  const words = titleCard.trim().toUpperCase().split(/\s+/).filter(Boolean);
+  if (words.length <= 2) {
+    return `{\\c${highlightColor}&}${escapeAssText(words.join(' '))}`;
+  }
+  const splitIdx = Math.ceil(words.length / 2);
+  const topLine = escapeAssText(words.slice(0, splitIdx).join(' '));
+  const bottomLine = escapeAssText(words.slice(splitIdx).join(' '));
+  return `{\\c${primaryColor}&}${topLine}\\N{\\c${highlightColor}&}${bottomLine}`;
+}
+
 export function generateAssSubtitles(
   words: WordTimestamp[],
   opts?: CaptionRenderOptions,
@@ -123,28 +144,40 @@ export function generateAssSubtitles(
     '[V4+ Styles]',
     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
     `Style: Default,${cfg.fontName},${cfg.fontSize},${cfg.primaryColor},${cfg.highlightColor},${cfg.outlineColor},${cfg.backColor},-1,0,0,0,100,100,0,0,1,${cfg.outline},${cfg.shadow},2,${cfg.marginL},${cfg.marginR},${cfg.marginV},1`,
+    `Style: TitleCard,${cfg.fontName},104,${cfg.primaryColor},${cfg.highlightColor},${cfg.outlineColor},${cfg.backColor},-1,0,0,0,100,100,0,0,1,9,4,8,70,70,210,1`,
     '',
     '[Events]',
     'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
   ];
 
   const events: string[] = [];
+  if (cfg.titleCard && cfg.titleCard.trim().length > 0) {
+    const titleEnd = formatAssTime(Math.max(0.5, cfg.titleCardDurationSec));
+    const titleText = formatTitleCardText(cfg.titleCard, cfg.highlightColor, cfg.primaryColor);
+    const titlePop = cfg.popAnimation ? '{\\fscx115\\fscy115\\t(0,120,\\fscx100\\fscy100)\\fad(0,220)}' : '';
+    events.push(`Dialogue: 1,0:00:00.00,${titleEnd},TitleCard,,0,0,0,,${titlePop}${titleText}`);
+  }
+
   const chunks = chunkWords(cleaned, cfg.minChunkWords, cfg.maxChunkWords);
   const highlightTag = `{\\c${cfg.highlightColor}&}`;
   const primaryTag = `{\\c${cfg.primaryColor}&}`;
+  const chunkPop = cfg.popAnimation ? '{\\fscx108\\fscy108\\t(0,75,\\fscx100\\fscy100)}' : '';
 
   for (const chunk of chunks) {
-    const escapedTokens = chunk.map((item) => escapeAssText(item.word));
+    const escapedTokens = chunk.map((item) =>
+      escapeAssText(cfg.uppercase ? item.word.toLocaleUpperCase('pt-BR') : item.word),
+    );
     for (let activeIdx = 0; activeIdx < chunk.length; activeIdx += 1) {
       const current = chunk[activeIdx]!;
       const start = formatAssTime(current.startSec);
       const end = formatAssTime(Math.max(current.endSec, current.startSec));
+      const popPrefix = activeIdx === 0 ? chunkPop : '';
       const text = escapedTokens
         .map((token, idx) =>
           idx === activeIdx ? `${highlightTag}${token}${primaryTag}` : token,
         )
         .join(' ');
-      events.push(`Dialogue: 0,${start},${end},Default,,0,0,0,,${text}`);
+      events.push(`Dialogue: 0,${start},${end},Default,,0,0,0,,${popPrefix}${text}`);
     }
   }
 

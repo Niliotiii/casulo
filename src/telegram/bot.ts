@@ -453,13 +453,21 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
     const musicTrack =
       repo.getSetting(`run:${runId}:music_track`) ||
       run.overridesJson?.musicTrackId ||
-      'sem trilha';
+      'bed procedural + SFX';
     const llmModel = run.overridesJson?.llmModel ?? config.defaultLlmModel;
     const imageModel = run.overridesJson?.imageModel ?? config.defaultImageModel;
     const ttsLabel = `${run.overridesJson?.ttsProvider ?? 'gemini'} (${run.overridesJson?.ttsVoice ?? config.defaultTtsVoice})`;
-    const videoLabel = run.overridesJson?.animateAi
-      ? (run.overridesJson?.videoModel ?? 'fal.ai')
-      : 'desativado (Ken Burns)';
+    const aiClipCount = (script?.scenes ?? []).filter((scene) =>
+      store.exists(store.getScenePath(runId, scene.index, 'mp4')),
+    ).length;
+    const videoLabel =
+      aiClipCount > 0
+        ? `${run.overridesJson?.videoModel ?? 'fal.ai'} (${aiClipCount} cena${aiClipCount > 1 ? 's' : ''} IA)`
+        : run.overridesJson?.animateAi
+          ? (run.overridesJson?.videoModel ?? 'fal.ai')
+          : config.hybridAiVideoEnabled && !config.falApiKey
+            ? 'Ken Burns + SFX (adicione FAL_API_KEY p/ híbrido IA)'
+            : 'Ken Burns + SFX';
 
     const videoCaption = truncateText(`#${run.id} • ${run.category} • ${topic}`, TELEGRAM_CAPTION_LIMIT);
     const videoMsg = await bot.api.sendVideo(config.telegramOwnerChatId, new InputFile(videoPath), {

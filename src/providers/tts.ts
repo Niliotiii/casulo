@@ -30,8 +30,13 @@ export interface TtsProvider {
 export interface GeminiTtsProviderOptions {
   defaultModel?: string;
   defaultVoice?: string;
+  defaultTempo?: number;
+  stylePrompt?: string;
   client?: GoogleGenAI;
 }
+
+const DEFAULT_TTS_STYLE_PROMPT =
+  'Say enthusiastically, expressively, and at a brisk, engaging pace in Brazilian Portuguese like a viral YouTube Shorts curiosity narrator, with clear articulation and no long pauses';
 
 export function wrapPcmAsWav(
   pcmData: Buffer,
@@ -65,6 +70,8 @@ export class GeminiTtsProvider implements TtsProvider {
   private readonly client: GoogleGenAI;
   private readonly defaultModel: string;
   private readonly defaultVoice: string;
+  private readonly defaultTempo: number;
+  private readonly stylePrompt: string;
 
   constructor(apiKey: string, opts: GeminiTtsProviderOptions = {}) {
     if (!opts.client && !apiKey.trim()) {
@@ -72,17 +79,20 @@ export class GeminiTtsProvider implements TtsProvider {
     }
     this.client = opts.client ?? new GoogleGenAI({ apiKey });
     this.defaultModel = opts.defaultModel ?? 'gemini-2.5-flash-preview-tts';
-    this.defaultVoice = opts.defaultVoice ?? 'Kore';
+    this.defaultVoice = opts.defaultVoice ?? 'Puck';
+    this.defaultTempo = opts.defaultTempo ?? 1.06;
+    this.stylePrompt = opts.stylePrompt ?? DEFAULT_TTS_STYLE_PROMPT;
   }
 
   async synthesize(input: TtsSynthesizeInput): Promise<TtsSynthesizeResult> {
     const model = input.model ?? this.defaultModel;
     const voice = input.voice ?? this.defaultVoice;
+    const styledPrompt = `${this.stylePrompt}: ${input.text}`;
 
     const response = await withRetry(() =>
       this.client.models.generateContent({
         model,
-        contents: input.text,
+        contents: styledPrompt,
         config: {
           responseModalities: ['AUDIO'],
           speechConfig: {
@@ -115,13 +125,16 @@ export class GeminiTtsProvider implements TtsProvider {
     fs.writeFileSync(rawTmpPath, wavBuffer);
 
     try {
+      const tempoFilter =
+        Math.abs(this.defaultTempo - 1) > 0.01 ? `atempo=${this.defaultTempo.toFixed(2)},` : '';
+      const audioFilter = `highpass=f=80,acompressor=threshold=-18dB:ratio=3:attack=5:release=60,${tempoFilter}loudnorm=I=-15:TP=-1.5:LRA=9`;
       await execFileAsync(resolveFfmpegBin(), [
         '-y',
         '-nostdin',
         '-i',
         rawTmpPath,
         '-af',
-        'loudnorm=I=-16:TP=-1.5:LRA=11',
+        audioFilter,
         '-ar',
         '24000',
         '-ac',

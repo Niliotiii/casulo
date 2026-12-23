@@ -229,7 +229,7 @@ describe('FFmpeg short renderer', () => {
       6.0,
     );
     const fc = args[args.indexOf('-filter_complex') + 1]!;
-    const xfadeIdx = fc.indexOf('xfade=transition=fade:duration=0.25:');
+    const xfadeIdx = fc.indexOf('xfade=transition=fade:duration=0.1200:');
     const vignetteIdx = fc.indexOf('vignette=angle=PI/5');
     const assIdx = fc.indexOf(`ass=filename=${expectedEscaped}`);
 
@@ -239,6 +239,7 @@ describe('FFmpeg short renderer', () => {
     expect(fc).toContain('volume=-18dB');
     expect(fc).toContain('sidechaincompress=');
     expect(fc).toContain('afade=t=out:st=4.8000:d=1.2000');
+    expect(fc).toContain('anoisesrc=d=0.16:c=pink');
     expect(fc).toContain('normalize=0');
     expect(args).toContain('yuv420p');
     expect(args).toContain('23');

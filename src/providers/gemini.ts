@@ -54,10 +54,27 @@ function extractJsonText(rawText: string): string {
   if (fenced && fenced[1]) {
     return fenced[1].trim();
   }
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      JSON.parse(trimmed);
+      return trimmed;
+    } catch {
+      // Fall through to delimiter extraction in case trailing prose is present
+    }
+  }
   const firstBrace = trimmed.indexOf('{');
-  const lastBrace = trimmed.lastIndexOf('}');
-  if (firstBrace !== -1 && lastBrace > firstBrace) {
-    return trimmed.slice(firstBrace, lastBrace + 1);
+  const firstBracket = trimmed.indexOf('[');
+  if (firstBracket !== -1 && (firstBrace === -1 || firstBracket < firstBrace)) {
+    const lastBracket = trimmed.lastIndexOf(']');
+    if (lastBracket > firstBracket) {
+      return trimmed.slice(firstBracket, lastBracket + 1);
+    }
+  }
+  if (firstBrace !== -1) {
+    const lastBrace = trimmed.lastIndexOf('}');
+    if (lastBrace > firstBrace) {
+      return trimmed.slice(firstBrace, lastBrace + 1);
+    }
   }
   return trimmed;
 }

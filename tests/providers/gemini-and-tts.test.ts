@@ -85,6 +85,26 @@ describe('GeminiProvider', () => {
       }),
     );
   });
+
+  it('parses unfenced and prose-wrapped top-level JSON arrays in generateStructuredJson', async () => {
+    const mockClient = {
+      models: {
+        generateContent: vi
+          .fn()
+          .mockResolvedValueOnce({ text: '[{"a":1},{"a":2}]' })
+          .mockResolvedValueOnce({ text: 'Resultado:\n[{"a":3},{"a":4}]\nFim.' }),
+      },
+    };
+
+    const provider = new GeminiProvider('test-key', { client: mockClient as never });
+    const schema = z.array(z.object({ a: z.number() }));
+
+    const unfenced = await provider.generateStructuredJson({ prompt: 'array 1', schema });
+    expect(unfenced).toEqual([{ a: 1 }, { a: 2 }]);
+
+    const proseWrapped = await provider.generateStructuredJson({ prompt: 'array 2', schema });
+    expect(proseWrapped).toEqual([{ a: 3 }, { a: 4 }]);
+  });
 });
 
 describe('GeminiTtsProvider', () => {

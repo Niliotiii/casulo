@@ -1,0 +1,182 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { z } from 'zod';
+import { withRetry } from '../utils/retry.js';
+
+const FAL_QUEUE_BASE_URL = 'https://queue.fal.run';
+const DEFAULT_FAL_MODEL = 'fal-ai/ltx-video';
+
+export interface AnimateImageInput {
+  imagePath: string;
+  prompt: string;
+  durationSec?: number;
+  model?: string;
+}
+
+export interface VideoAnimator {
+  readonly name: string;
+  animateImage(input: AnimateImageInput): Promise<Buffer>;
+}
+
+export interface FalVideoAnimatorOptions {
+  defaultModel?: string;
+  pollIntervalMs?: number;
+  maxWaitMs?: number;
+  fetchImpl?: typeof fetch;
+}
+
+const submitResponseSchema = z.object({
+  request_id: z.string().min(1),
+  status_url: z.string().optional(),
+  response_url: z.string().optional(),
+});
+
+const statusResponseSchema = z.object({
+  status: z.string(),
+  error: z.string().optional(),
+});
+
+const resultResponseSchema = z.object({
+  video: z
+    .object({
+      url: z.string().url(),
+    })
+    .optional(),
+  data: z
+    .object({
+      video: z
+        .object({
+          url: z.string().url(),
+        })
+        .optional(),
+    })
+    .optional(),
+});
+
+class HttpStatusError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function guessImageMimeType(imagePath: string): string {
+  const ext = path.extname(imagePath).toLowerCase();
+  if (ext === '.jpg' || ext === '.jpeg') {
+    return 'image/jpeg';
+  }
+  if (ext === '.webp') {
+    return 'image/webp';
+  }
+  return 'image/png';
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export class FalVideoAnimator implements VideoAnimator {
+  readonly name = 'fal-video';
+  private readonly apiKey: string;
+  private readonly defaultModel: string;
+  private readonly pollIntervalMs: number;
+  private readonly maxWaitMs: number;
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(apiKey?: string, opts: FalVideoAnimatorOptions = {}) {
+    this.apiKey = apiKey?.trim() ?? '';
+    this.defaultModel = opts.defaultModel ?? DEFAULT_FAL_MODEL;
+    this.pollIntervalMs = opts.pollIntervalMs ?? 2_000;
+    this.maxWaitMs = opts.maxWaitMs ?? 180_000;
+    this.fetchImpl = opts.fetchImpl ?? fetch;
+  }
+
+  private async requestJson<T>(
+    url: string,
+    init: RequestInit,
+    schema: z.ZodType<T, z.ZodTypeDef, unknown>,
+  ): Promise<T> {
+    const data = await withRetry(async () => {
+      const res = await this.fetchImpl(url, {
+        ...init,
+        headers: {
+          Authorization: `Key ${this.apiKey}`,
+          'Content-Type': 'application/json',
+          ...(init.headers ?? {}),
+        },
+      });
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        throw new HttpStatusError(res.status, `fal.ai HTTP ${res.status} (${url}): ${body}`);
+      }
+      return res.json();
+    });
+    return schema.parse(data);
+  }
+
+  async animateImage(input: AnimateImageInput): Promise<Buffer> {
+    if (!this.apiKey) {
+      throw new Error('FAL_API_KEY is not configured; cannot animate scene with fal.ai');
+    }
+
+    const model = input.model ?? this.defaultModel;
+    const imageBytes = await fs.readFile(input.imagePath);
+    const mimeType = guessImageMimeType(input.imagePath);
+    const imageUrl = `data:${mimeType};base64,${imageBytes.toString('base64')}`;
+
+    const submitUrl = `${FAL_QUEUE_BASE_URL}/${model}`;
+    const submitted = await this.requestJson(
+      submitUrl,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          prompt: input.prompt,
+          image_url: imageUrl,
+          ...(input.durationSec !== undefined ? { duration: input.durationSec } : {}),
+        }),
+      },
+      submitResponseSchema,
+    );
+
+    const statusUrl =
+      submitted.status_url ?? `${FAL_QUEUE_BASE_URL}/${model}/requests/${submitted.request_id}/status`;
+    const responseUrl =
+      submitted.response_url ?? `${FAL_QUEUE_BASE_URL}/${model}/requests/${submitted.request_id}`;
+
+    const deadline = Date.now() + this.maxWaitMs;
+    while (true) {
+      const status = await this.requestJson(statusUrl, { method: 'GET' }, statusResponseSchema);
+      if (status.status === 'COMPLETED') {
+        break;
+      }
+      if (status.status === 'FAILED' || status.status === 'CANCELLED') {
+        throw new Error(
+          `fal.ai job ${submitted.request_id} ended with status ${status.status}: ${status.error ?? 'unknown error'}`,
+        );
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`fal.ai job ${submitted.request_id} timed out after ${this.maxWaitMs}ms`);
+      }
+      await sleep(this.pollIntervalMs);
+    }
+
+    const result = await this.requestJson(responseUrl, { method: 'GET' }, resultResponseSchema);
+    const videoUrl = result.video?.url ?? result.data?.video?.url;
+    if (!videoUrl) {
+      throw new Error(`fal.ai job ${submitted.request_id} completed without a video URL`);
+    }
+
+    return withRetry(async () => {
+      const videoRes = await this.fetchImpl(videoUrl);
+      if (!videoRes.ok) {
+        throw new HttpStatusError(
+          videoRes.status,
+          `Failed to download fal.ai video (${videoUrl}): HTTP ${videoRes.status}`,
+        );
+      }
+      return Buffer.from(await videoRes.arrayBuffer());
+    });
+  }
+}

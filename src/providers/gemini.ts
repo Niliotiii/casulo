@@ -1,0 +1,231 @@
+import { GoogleGenAI } from '@google/genai';
+import { z } from 'zod';
+import type { Category, FactItem, ResearchDossier } from '../types.js';
+import { withRetry } from '../utils/retry.js';
+
+export interface GeminiProviderOptions {
+  defaultLlmModel?: string;
+  defaultImageModel?: string;
+  client?: GoogleGenAI;
+}
+
+export interface ResearchWithSearchInput {
+  topic: string;
+  category?: Category;
+  angle?: string;
+  model?: string;
+  prompt?: string;
+}
+
+export interface GenerateStructuredJsonInput<T> {
+  prompt: string;
+  schema: z.ZodType<T, z.ZodTypeDef, unknown>;
+  systemInstruction?: string;
+  model?: string;
+  temperature?: number;
+}
+
+export interface GenerateImage1kInput {
+  prompt: string;
+  aspectRatio?: string;
+  model?: string;
+}
+
+const rawFactSchema = z.object({
+  claim: z.string().min(1),
+  numbersOrDates: z.string().optional(),
+  sourceTitle: z.string().default(''),
+  sourceUrl: z.string().default(''),
+});
+
+const rawResearchResponseSchema = z.object({
+  topic: z.string().optional(),
+  angle: z.string().optional(),
+  facts: z.array(rawFactSchema).default([]),
+  summary: z.string().default(''),
+  caveats: z.array(z.string()).default([]),
+});
+
+type RawResearchResponse = z.infer<typeof rawResearchResponseSchema>;
+
+function extractJsonText(rawText: string): string {
+  const trimmed = rawText.trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced && fenced[1]) {
+    return fenced[1].trim();
+  }
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    return trimmed.slice(firstBrace, lastBrace + 1);
+  }
+  return trimmed;
+}
+
+function parseJsonResponse<T>(
+  rawText: string | undefined,
+  schema: z.ZodType<T, z.ZodTypeDef, unknown>,
+  context: string,
+): T {
+  if (!rawText || !rawText.trim()) {
+    throw new Error(`Gemini returned empty response for ${context}`);
+  }
+  const jsonText = extractJsonText(rawText);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch (err) {
+    throw new Error(
+      `Failed to parse Gemini JSON for ${context}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  return schema.parse(parsed);
+}
+
+export class GeminiProvider {
+  private readonly client: GoogleGenAI;
+  private readonly defaultLlmModel: string;
+  private readonly defaultImageModel: string;
+
+  constructor(apiKey: string, opts: GeminiProviderOptions = {}) {
+    if (!opts.client && !apiKey.trim()) {
+      throw new Error('GEMINI_API_KEY is required for GeminiProvider');
+    }
+    this.client = opts.client ?? new GoogleGenAI({ apiKey });
+    this.defaultLlmModel = opts.defaultLlmModel ?? 'gemini-2.5-flash';
+    this.defaultImageModel = opts.defaultImageModel ?? 'gemini-2.5-flash-image';
+  }
+
+  async researchWithSearch(input: ResearchWithSearchInput): Promise<ResearchDossier> {
+    const model = input.model ?? this.defaultLlmModel;
+    const prompt =
+      input.prompt ??
+      [
+        'Pesquise usando o Google Search fatos concretos, verificáveis e com fontes confiáveis sobre o tema abaixo.',
+        `Categoria: ${input.category ?? 'geral'}`,
+        `Tema: ${input.topic}`,
+        input.angle ? `Ângulo: ${input.angle}` : undefined,
+        '',
+        'Responda EXCLUSIVAMENTE com um objeto JSON válido no seguinte formato:',
+        '{',
+        '  "topic": string,',
+        '  "angle": string,',
+        '  "facts": [',
+        '    { "claim": string, "numbersOrDates": string, "sourceTitle": string, "sourceUrl": string }',
+        '  ],',
+        '  "summary": string,',
+        '  "caveats": string[]',
+        '}',
+        '',
+        'Regras:',
+        '- Inclua pelo menos 4 fatos distintos com números, datas ou marcos históricos reais quando aplicável.',
+        '- Cada fato deve trazer sourceTitle e sourceUrl da fonte real encontrada na busca.',
+        '- Não invente URLs nem estatísticas.',
+      ]
+        .filter((line): line is string => line !== undefined)
+        .join('\n');
+
+    const response = await withRetry(() =>
+      this.client.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          tools: [{ googleSearch: {} }],
+        },
+      }),
+    );
+
+    const parsed = parseJsonResponse<RawResearchResponse>(
+      response.text,
+      rawResearchResponseSchema,
+      `researchWithSearch(${input.topic})`,
+    );
+
+    const groundingChunks =
+      response.candidates?.[0]?.groundingMetadata?.groundingChunks
+        ?.map((chunk) => ({
+          title: chunk.web?.title?.trim() || '',
+          uri: chunk.web?.uri?.trim() || '',
+        }))
+        .filter((chunk) => chunk.uri.length > 0) ?? [];
+
+    let fallbackIdx = 0;
+    const facts: FactItem[] = parsed.facts.map((fact) => {
+      let sourceUrl = fact.sourceUrl.trim();
+      let sourceTitle = fact.sourceTitle.trim();
+      if (!sourceUrl && groundingChunks.length > 0) {
+        const chunk = groundingChunks[fallbackIdx % groundingChunks.length]!;
+        fallbackIdx += 1;
+        sourceUrl = chunk.uri;
+        if (!sourceTitle) {
+          sourceTitle = chunk.title || chunk.uri;
+        }
+      } else if (sourceUrl && !sourceTitle) {
+        const matchingChunk = groundingChunks.find((c) => c.uri === sourceUrl);
+        sourceTitle = matchingChunk?.title || sourceUrl;
+      }
+
+      return {
+        claim: fact.claim,
+        ...(fact.numbersOrDates ? { numbersOrDates: fact.numbersOrDates } : {}),
+        sourceTitle,
+        sourceUrl,
+      };
+    });
+
+    return {
+      ...(input.category ? { category: input.category } : {}),
+      topic: parsed.topic?.trim() || input.topic,
+      ...(parsed.angle?.trim() || input.angle ? { angle: parsed.angle?.trim() || input.angle } : {}),
+      facts,
+      summary: parsed.summary,
+      caveats: parsed.caveats,
+      researchedAt: new Date().toISOString(),
+    };
+  }
+
+  async generateStructuredJson<T>(input: GenerateStructuredJsonInput<T>): Promise<T> {
+    const model = input.model ?? this.defaultLlmModel;
+    const response = await withRetry(() =>
+      this.client.models.generateContent({
+        model,
+        contents: input.prompt,
+        config: {
+          responseMimeType: 'application/json',
+          ...(input.systemInstruction ? { systemInstruction: input.systemInstruction } : {}),
+          ...(input.temperature !== undefined ? { temperature: input.temperature } : {}),
+        },
+      }),
+    );
+
+    return parseJsonResponse(response.text, input.schema, `generateStructuredJson(${model})`);
+  }
+
+  async generateImage1k(input: GenerateImage1kInput): Promise<Buffer> {
+    const model = input.model ?? this.defaultImageModel;
+    const aspectRatio = input.aspectRatio ?? '9:16';
+
+    const response = await withRetry(() =>
+      this.client.models.generateContent({
+        model,
+        contents: input.prompt,
+        config: {
+          responseModalities: ['IMAGE'],
+          imageConfig: {
+            aspectRatio,
+            imageSize: '1K',
+          },
+        },
+      }),
+    );
+
+    const parts = response.candidates?.[0]?.content?.parts ?? [];
+    for (const part of parts) {
+      if (part.inlineData?.data) {
+        return Buffer.from(part.inlineData.data, 'base64');
+      }
+    }
+
+    throw new Error(`Gemini image model "${model}" returned no inline image data`);
+  }
+}

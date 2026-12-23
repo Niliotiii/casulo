@@ -25,8 +25,41 @@ import { planRevision } from './revision-planner.js';
 
 export const BACKLOG_ALERT_SENT_KEY = 'backlog_alert_sent';
 
+type PendingRevisionStage =
+  | 'pick_topic'
+  | 'research'
+  | 'script'
+  | 'narration'
+  | 'scenes'
+  | 'render'
+  | 'submit';
+
+interface PendingRevisionState {
+  targetVersion: number;
+  plan: RevisionPlan;
+  feedbackText: string;
+  completedStages: PendingRevisionStage[];
+  completedSceneIndices: number[];
+  researchPath?: string;
+  pickedAngle?: string;
+  excludeTrackId?: string;
+  persistedOverrides: RunOverrides;
+  sceneOverrides: RunOverrides;
+}
+
 function musicTrackSettingKey(runId: string): string {
   return `run:${runId}:music_track`;
+}
+
+function pendingRevisionSettingKey(runId: string): string {
+  return `run:${runId}:pending_revision`;
+}
+
+function isPartialScenesOnlyPlan(plan: RevisionPlan): boolean {
+  return (
+    plan.target === 'scenes_only' &&
+    Boolean(plan.sceneIndices && plan.sceneIndices.length > 0)
+  );
 }
 
 function mergeRevisionOverrides(
@@ -35,11 +68,14 @@ function mergeRevisionOverrides(
 ): RunOverrides {
   const merged: RunOverrides = { ...(existing ?? {}) };
   const incoming = plan.overrides;
+  const partialScenesOnly = isPartialScenesOnlyPlan(plan);
   if (incoming) {
     if (incoming.imageModel !== undefined) merged.imageModel = incoming.imageModel;
     if (incoming.ttsProvider !== undefined) merged.ttsProvider = incoming.ttsProvider;
     if (incoming.voice !== undefined) merged.ttsVoice = incoming.voice;
-    if (incoming.animateAi !== undefined) merged.animateAi = incoming.animateAi;
+    if (incoming.animateAi !== undefined && !partialScenesOnly) {
+      merged.animateAi = incoming.animateAi;
+    }
     if (incoming.videoModel !== undefined) merged.videoModel = incoming.videoModel;
     if (incoming.captionStyle !== undefined) merged.captionStyle = incoming.captionStyle;
     if (incoming.musicTrackId !== undefined) merged.musicTrackId = incoming.musicTrackId;
@@ -48,6 +84,22 @@ function mergeRevisionOverrides(
     delete merged.musicTrackId;
   }
   return merged;
+}
+
+function buildSceneOverrides(persistedOverrides: RunOverrides, plan: RevisionPlan): RunOverrides {
+  const sceneOverrides: RunOverrides = { ...persistedOverrides };
+  if (plan.overrides?.animateAi !== undefined) {
+    sceneOverrides.animateAi = plan.overrides.animateAi;
+  }
+  return sceneOverrides;
+}
+
+function applySceneInstruction(originalPrompt: string, instruction: string): string {
+  const trimmed = instruction.trim();
+  if (!trimmed || originalPrompt.includes(trimmed)) {
+    return originalPrompt;
+  }
+  return `${originalPrompt}. Ajuste visual solicitado: ${trimmed}`;
 }
 
 function toOverridesOrNull(overrides: RunOverrides): RunOverrides | null {
@@ -62,6 +114,8 @@ function selectScenes(scenes: ScenePlan[], sceneIndices?: number[]): ScenePlan[]
   const wanted = new Set(sceneIndices);
   return sorted.filter((scene) => wanted.has(scene.index));
 }
+
+const TERMINAL_STATUSES = new Set(['PUBLISHED', 'UPLOADED_PRIVATE', 'DISCARDED']);
 
 export interface PipelineOrchestratorDeps {
   mcp: InternalMcpClient;
@@ -110,6 +164,9 @@ export class PipelineOrchestrator {
 
   async reviseRun(runId: string, feedbackText: string): Promise<RunRecord> {
     const run = this.requireRun(runId);
+    if (TERMINAL_STATUSES.has(run.status)) {
+      throw new Error(`Cannot revise run "${runId}" in status ${run.status}`);
+    }
 
     try {
       const script = await this.deps.store.readJson<ScriptStoryboard>(runId, 'script.json');
@@ -120,7 +177,8 @@ export class PipelineOrchestrator {
       });
 
       const nextVersion = run.version + 1;
-      const mergedOverrides = mergeRevisionOverrides(run.overridesJson, plan);
+      const persistedOverrides = mergeRevisionOverrides(run.overridesJson, plan);
+      const sceneOverrides = buildSceneOverrides(persistedOverrides, plan);
       const excludeTrackId =
         plan.changeMusicTrack && !plan.overrides?.musicTrackId
           ? (this.deps.repo.getSetting(musicTrackSettingKey(runId)) ??
@@ -128,10 +186,21 @@ export class PipelineOrchestrator {
             undefined)
           : undefined;
 
+      const pending: PendingRevisionState = {
+        targetVersion: nextVersion,
+        plan,
+        feedbackText,
+        completedStages: [],
+        completedSceneIndices: [],
+        ...(excludeTrackId ? { excludeTrackId } : {}),
+        persistedOverrides,
+        sceneOverrides,
+      };
+
       this.deps.repo.updateRun(runId, {
         status: 'REVISING',
         version: nextVersion,
-        overridesJson: toOverridesOrNull(mergedOverrides),
+        overridesJson: toOverridesOrNull(persistedOverrides),
         lastError: null,
       });
 
@@ -142,93 +211,8 @@ export class PipelineOrchestrator {
         revisionPlan: plan,
       });
 
-      switch (plan.target) {
-        case 'render_only': {
-          await this.renderShortStage(runId, nextVersion, mergedOverrides, excludeTrackId);
-          break;
-        }
-        case 'scenes_only': {
-          const targetScenes = selectScenes(script.scenes, plan.sceneIndices);
-          await this.generateScenesStage(runId, targetScenes, mergedOverrides);
-          await this.renderShortStage(runId, nextVersion, mergedOverrides, excludeTrackId);
-          break;
-        }
-        case 'narration_only': {
-          await this.generateNarrationStage(runId, script.narrationText, mergedOverrides);
-          await this.renderShortStage(runId, nextVersion, mergedOverrides, excludeTrackId);
-          break;
-        }
-        case 'script_revision': {
-          const runDir = this.deps.store.getRunDir(runId);
-          let researchPath = path.join(runDir, 'research.json');
-          if (plan.needsNewResearch) {
-            const research = await this.deps.mcp.callTool<ResearchTopicOutput>('research_topic', {
-              runId,
-              category: run.category,
-              topic: run.topic ?? runId,
-              ...(mergedOverrides.llmModel ? { llmModel: mergedOverrides.llmModel } : {}),
-            });
-            researchPath = research.researchPath;
-          }
-
-          const newScript = await this.deps.mcp.callTool<WriteScriptOutput>(
-            'write_script_and_storyboard',
-            {
-              runId,
-              researchPath,
-              hookFormula: run.hookFormula ?? 'E se...',
-              feedback: plan.instructions ?? feedbackText,
-              previousScriptPath: path.join(runDir, 'script.json'),
-              ...(mergedOverrides.llmModel ? { llmModel: mergedOverrides.llmModel } : {}),
-            },
-          );
-
-          await this.generateNarrationStage(runId, newScript.narrationText, mergedOverrides);
-          const targetScenes = selectScenes(newScript.scenes, plan.sceneIndices);
-          await this.generateScenesStage(runId, targetScenes, mergedOverrides);
-          await this.renderShortStage(runId, nextVersion, mergedOverrides, excludeTrackId);
-          break;
-        }
-        case 'full_restart': {
-          const picked = await this.deps.mcp.callTool<PickTopicOutput>('pick_topic', {
-            category: run.category,
-            excludeTopicIds: [runId],
-          });
-
-          this.deps.repo.updateRun(runId, {
-            category: picked.category,
-            topic: picked.topic,
-            hookFormula: picked.hookFormula,
-            lastError: null,
-          });
-
-          const research = await this.deps.mcp.callTool<ResearchTopicOutput>('research_topic', {
-            runId,
-            category: picked.category,
-            topic: picked.topic,
-            angle: picked.angle,
-            ...(mergedOverrides.llmModel ? { llmModel: mergedOverrides.llmModel } : {}),
-          });
-
-          const newScript = await this.deps.mcp.callTool<WriteScriptOutput>(
-            'write_script_and_storyboard',
-            {
-              runId,
-              researchPath: research.researchPath,
-              hookFormula: picked.hookFormula,
-              ...(mergedOverrides.llmModel ? { llmModel: mergedOverrides.llmModel } : {}),
-            },
-          );
-
-          await this.generateNarrationStage(runId, newScript.narrationText, mergedOverrides);
-          await this.generateScenesStage(runId, selectScenes(newScript.scenes), mergedOverrides);
-          await this.renderShortStage(runId, nextVersion, mergedOverrides, excludeTrackId);
-          break;
-        }
-      }
-
-      await this.submitForApprovalStage(runId);
-      return this.requireRun(runId);
+      this.savePendingRevision(runId, pending);
+      return await this.executeRevision(runId, pending);
     } catch (err) {
       await this.handleRunFailure(runId, err);
       throw err;
@@ -237,11 +221,7 @@ export class PipelineOrchestrator {
 
   async approveAndPublishRun(runId: string): Promise<RunRecord> {
     const run = this.requireRun(runId);
-    if (
-      run.status === 'PUBLISHED' ||
-      run.status === 'UPLOADED_PRIVATE' ||
-      run.status === 'DISCARDED'
-    ) {
+    if (TERMINAL_STATUSES.has(run.status)) {
       throw new Error(`Cannot approve run "${runId}" in status ${run.status}`);
     }
 
@@ -270,10 +250,15 @@ export class PipelineOrchestrator {
 
   async discardRun(runId: string): Promise<DiscardRunResult> {
     const run = this.requireRun(runId);
+    if (TERMINAL_STATUSES.has(run.status)) {
+      throw new Error(`Cannot discard run "${runId}" in status ${run.status}`);
+    }
+
     const discarded = this.deps.repo.updateRun(runId, {
       status: 'DISCARDED',
       lastError: null,
     });
+    this.clearPendingRevision(runId);
     this.syncBacklogAlertFlag();
 
     if (run.replacementCount >= this.deps.config.maxAutoReplacementsPerSlot) {
@@ -294,6 +279,23 @@ export class PipelineOrchestrator {
 
   async retryFailedRun(runId: string): Promise<RunRecord> {
     let run = this.requireRun(runId);
+    if (run.status !== 'FAILED') {
+      throw new Error(
+        `Cannot retry run "${runId}" in status ${run.status}; only FAILED runs can be retried`,
+      );
+    }
+
+    const pendingRevision = this.loadPendingRevision(runId);
+    if (pendingRevision) {
+      this.deps.repo.updateRun(runId, { status: 'REVISING', lastError: null });
+      try {
+        return await this.executeRevision(runId, pendingRevision);
+      } catch (err) {
+        await this.handleRunFailure(runId, err);
+        throw err;
+      }
+    }
+
     const runDir = this.deps.store.getRunDir(runId);
     const defaultResearchPath = path.join(runDir, 'research.json');
     const scriptPath = path.join(runDir, 'script.json');
@@ -384,6 +386,216 @@ export class PipelineOrchestrator {
     }
   }
 
+  private async executeRevision(runId: string, pending: PendingRevisionState): Promise<RunRecord> {
+    const { plan, feedbackText, targetVersion, persistedOverrides, sceneOverrides } = pending;
+    const isDone = (stage: PendingRevisionStage): boolean =>
+      pending.completedStages.includes(stage);
+    const markDone = (stage: PendingRevisionStage): void => {
+      if (!pending.completedStages.includes(stage)) {
+        pending.completedStages.push(stage);
+      }
+      this.savePendingRevision(runId, pending);
+    };
+    const markSceneDone = (sceneIndex: number): void => {
+      if (!pending.completedSceneIndices.includes(sceneIndex)) {
+        pending.completedSceneIndices.push(sceneIndex);
+      }
+      this.savePendingRevision(runId, pending);
+    };
+
+    const runDir = this.deps.store.getRunDir(runId);
+    let run = this.requireRun(runId);
+
+    switch (plan.target) {
+      case 'render_only': {
+        if (!isDone('render')) {
+          await this.renderShortStage(runId, targetVersion, persistedOverrides, pending.excludeTrackId);
+          markDone('render');
+        }
+        break;
+      }
+      case 'scenes_only': {
+        const script = await this.deps.store.readJson<ScriptStoryboard>(runId, 'script.json');
+        if (!isDone('scenes')) {
+          const instruction = (plan.instructions ?? feedbackText).trim();
+          const targetIndexSet =
+            plan.sceneIndices && plan.sceneIndices.length > 0
+              ? new Set(plan.sceneIndices)
+              : null;
+
+          let scriptChanged = false;
+          const updatedScenes = script.scenes.map((scene) => {
+            if (targetIndexSet && !targetIndexSet.has(scene.index)) {
+              return scene;
+            }
+            const nextPrompt = applySceneInstruction(scene.visualPrompt, instruction);
+            if (nextPrompt !== scene.visualPrompt) {
+              scriptChanged = true;
+              return { ...scene, visualPrompt: nextPrompt };
+            }
+            return scene;
+          });
+
+          if (scriptChanged) {
+            await this.deps.store.writeJson(runId, 'script.json', {
+              ...script,
+              scenes: updatedScenes,
+            });
+          }
+
+          const pendingScenes = selectScenes(updatedScenes, plan.sceneIndices).filter(
+            (scene) => !pending.completedSceneIndices.includes(scene.index),
+          );
+          await this.generateScenesStage(runId, pendingScenes, sceneOverrides, markSceneDone);
+          markDone('scenes');
+        }
+
+        if (!isDone('render')) {
+          await this.renderShortStage(runId, targetVersion, persistedOverrides, pending.excludeTrackId);
+          markDone('render');
+        }
+        break;
+      }
+      case 'narration_only': {
+        const script = await this.deps.store.readJson<ScriptStoryboard>(runId, 'script.json');
+        if (!isDone('narration')) {
+          await this.generateNarrationStage(runId, script.narrationText, persistedOverrides);
+          markDone('narration');
+        }
+        if (!isDone('render')) {
+          await this.renderShortStage(runId, targetVersion, persistedOverrides, pending.excludeTrackId);
+          markDone('render');
+        }
+        break;
+      }
+      case 'script_revision': {
+        let researchPath = pending.researchPath ?? path.join(runDir, 'research.json');
+        if (plan.needsNewResearch && !isDone('research')) {
+          const research = await this.deps.mcp.callTool<ResearchTopicOutput>('research_topic', {
+            runId,
+            category: run.category,
+            topic: run.topic ?? runId,
+            ...(persistedOverrides.llmModel ? { llmModel: persistedOverrides.llmModel } : {}),
+          });
+          researchPath = research.researchPath;
+          pending.researchPath = researchPath;
+          markDone('research');
+        }
+
+        let activeScript: ScriptStoryboard;
+        if (!isDone('script')) {
+          activeScript = await this.deps.mcp.callTool<WriteScriptOutput>(
+            'write_script_and_storyboard',
+            {
+              runId,
+              researchPath,
+              hookFormula: run.hookFormula ?? 'E se...',
+              feedback: plan.instructions ?? feedbackText,
+              previousScriptPath: path.join(runDir, 'script.json'),
+              ...(persistedOverrides.llmModel ? { llmModel: persistedOverrides.llmModel } : {}),
+            },
+          );
+          markDone('script');
+        } else {
+          activeScript = await this.deps.store.readJson<ScriptStoryboard>(runId, 'script.json');
+        }
+
+        if (!isDone('narration')) {
+          await this.generateNarrationStage(runId, activeScript.narrationText, persistedOverrides);
+          markDone('narration');
+        }
+
+        if (!isDone('scenes')) {
+          const pendingScenes = selectScenes(activeScript.scenes, plan.sceneIndices).filter(
+            (scene) => !pending.completedSceneIndices.includes(scene.index),
+          );
+          await this.generateScenesStage(runId, pendingScenes, sceneOverrides, markSceneDone);
+          markDone('scenes');
+        }
+
+        if (!isDone('render')) {
+          await this.renderShortStage(runId, targetVersion, persistedOverrides, pending.excludeTrackId);
+          markDone('render');
+        }
+        break;
+      }
+      case 'full_restart': {
+        if (!isDone('pick_topic')) {
+          const picked = await this.deps.mcp.callTool<PickTopicOutput>('pick_topic', {
+            category: run.category,
+            excludeTopicIds: [runId],
+          });
+
+          run = this.deps.repo.updateRun(runId, {
+            category: picked.category,
+            topic: picked.topic,
+            hookFormula: picked.hookFormula,
+            lastError: null,
+          });
+          pending.pickedAngle = picked.angle;
+          markDone('pick_topic');
+        }
+
+        let researchPath = pending.researchPath ?? path.join(runDir, 'research.json');
+        if (!isDone('research')) {
+          const research = await this.deps.mcp.callTool<ResearchTopicOutput>('research_topic', {
+            runId,
+            category: run.category,
+            topic: run.topic ?? runId,
+            ...(pending.pickedAngle ? { angle: pending.pickedAngle } : {}),
+            ...(persistedOverrides.llmModel ? { llmModel: persistedOverrides.llmModel } : {}),
+          });
+          researchPath = research.researchPath;
+          pending.researchPath = researchPath;
+          markDone('research');
+        }
+
+        let activeScript: ScriptStoryboard;
+        if (!isDone('script')) {
+          activeScript = await this.deps.mcp.callTool<WriteScriptOutput>(
+            'write_script_and_storyboard',
+            {
+              runId,
+              researchPath,
+              hookFormula: run.hookFormula ?? 'E se...',
+              ...(persistedOverrides.llmModel ? { llmModel: persistedOverrides.llmModel } : {}),
+            },
+          );
+          markDone('script');
+        } else {
+          activeScript = await this.deps.store.readJson<ScriptStoryboard>(runId, 'script.json');
+        }
+
+        if (!isDone('narration')) {
+          await this.generateNarrationStage(runId, activeScript.narrationText, persistedOverrides);
+          markDone('narration');
+        }
+
+        if (!isDone('scenes')) {
+          const pendingScenes = selectScenes(activeScript.scenes).filter(
+            (scene) => !pending.completedSceneIndices.includes(scene.index),
+          );
+          await this.generateScenesStage(runId, pendingScenes, sceneOverrides, markSceneDone);
+          markDone('scenes');
+        }
+
+        if (!isDone('render')) {
+          await this.renderShortStage(runId, targetVersion, persistedOverrides, pending.excludeTrackId);
+          markDone('render');
+        }
+        break;
+      }
+    }
+
+    if (!isDone('submit')) {
+      await this.submitForApprovalStage(runId);
+      markDone('submit');
+    }
+
+    this.clearPendingRevision(runId);
+    return this.requireRun(runId);
+  }
+
   private async executeNewRun(params: {
     slotKey: string;
     replacementCount: number;
@@ -469,6 +681,7 @@ export class PipelineOrchestrator {
     runId: string,
     scenes: ScenePlan[],
     overrides: RunOverrides,
+    onSceneComplete?: (sceneIndex: number) => void,
   ): Promise<GenerateSceneVisualOutput[]> {
     const results: GenerateSceneVisualOutput[] = [];
     for (const scene of scenes) {
@@ -486,6 +699,7 @@ export class PipelineOrchestrator {
         },
       );
       results.push(output);
+      onSceneComplete?.(scene.index);
     }
     return results;
   }
@@ -529,6 +743,22 @@ export class PipelineOrchestrator {
     });
 
     return result;
+  }
+
+  private loadPendingRevision(runId: string): PendingRevisionState | null {
+    const raw = this.deps.repo.getSetting(pendingRevisionSettingKey(runId));
+    if (!raw || !raw.trim()) {
+      return null;
+    }
+    return JSON.parse(raw) as PendingRevisionState;
+  }
+
+  private savePendingRevision(runId: string, state: PendingRevisionState): void {
+    this.deps.repo.setSetting(pendingRevisionSettingKey(runId), JSON.stringify(state));
+  }
+
+  private clearPendingRevision(runId: string): void {
+    this.deps.repo.setSetting(pendingRevisionSettingKey(runId), '');
   }
 
   private syncBacklogAlertFlag(currentPendingCount?: number): void {

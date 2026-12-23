@@ -341,7 +341,7 @@ describe('PipelineOrchestrator', () => {
     });
   });
 
-  it('maps voice override to ttsVoice and regenerates only targeted scene for scenes_only', async () => {
+  it('applies scenes_only instructions, persists script.json, maps voice override to ttsVoice, and does not leak animateAi globally', async () => {
     const h = createHarness();
     cleanups.push({ db: h.db, tmpDir: h.tmpDir });
 
@@ -351,16 +351,17 @@ describe('PipelineOrchestrator', () => {
     h.setNextRevisionPlan({
       target: 'scenes_only',
       sceneIndices: [3],
+      instructions: 'Iluminação mais dramática com tempestade ao fundo',
       overrides: { animateAi: true, imageModel: 'gemini-3-pro-image-preview', voice: 'Charon' },
     });
     const revised = await h.orchestrator.reviseRun(run!.id, 'anima a cena 3 com modelo HD');
 
     expect(revised.version).toBe(2);
     expect(revised.overridesJson).toEqual({
-      animateAi: true,
       imageModel: 'gemini-3-pro-image-preview',
       ttsVoice: 'Charon',
     });
+    expect(revised.overridesJson?.animateAi).toBeUndefined();
     expect(h.calls.map((c) => c.name)).toEqual([
       'generate_scene_visual',
       'render_short',
@@ -372,6 +373,39 @@ describe('PipelineOrchestrator', () => {
       animateAi: true,
       imageModel: 'gemini-3-pro-image-preview',
     });
+    expect(String(h.calls[0]?.args.visualPrompt)).toContain('Scene 3 prompt');
+    expect(String(h.calls[0]?.args.visualPrompt)).toContain(
+      'Iluminação mais dramática com tempestade ao fundo',
+    );
+
+    const persistedScript = await h.store.readJson<ScriptStoryboard>(run!.id, 'script.json');
+    const persistedScene3 = persistedScript.scenes.find((s) => s.index === 3);
+    expect(persistedScene3?.visualPrompt).toContain(
+      'Iluminação mais dramática com tempestade ao fundo',
+    );
+
+    // Subsequent partial scenes_only revision on scene 4 must NOT inherit animateAi: true
+    h.calls.length = 0;
+    h.setNextRevisionPlan({
+      target: 'scenes_only',
+      sceneIndices: [4],
+    });
+    await h.orchestrator.reviseRun(run!.id, 'deixa a cena 4 mais realista');
+    expect(h.calls[0]?.name).toBe('generate_scene_visual');
+    expect(h.calls[0]?.args.sceneIndex).toBe(4);
+    expect(h.calls[0]?.args.animateAi).toBeUndefined();
+    expect(String(h.calls[0]?.args.visualPrompt)).toContain('deixa a cena 4 mais realista');
+    expect(h.store.exists(h.store.getScenePath(run!.id, 4, 'mp4'))).toBe(false);
+
+    // Whole-video scenes_only (no sceneIndices) DOES persist animateAi: true globally
+    h.calls.length = 0;
+    h.setNextRevisionPlan({
+      target: 'scenes_only',
+      overrides: { animateAi: true },
+    });
+    const fullAnimated = await h.orchestrator.reviseRun(run!.id, 'anima todas as cenas com IA');
+    expect(fullAnimated.overridesJson?.animateAi).toBe(true);
+    expect(h.calls.filter((c) => c.name === 'generate_scene_visual')).toHaveLength(5);
   });
 
   it('auto-replaces discarded runs up to maxAutoReplacementsPerSlot (2) and caps on the 3rd discard', async () => {
@@ -602,5 +636,125 @@ describe('PipelineOrchestrator', () => {
     });
 
     expect(() => scheduler.start()).toThrow(/invalid cron/i);
+  });
+
+  it('enforces status guards on reviseRun, discardRun, and retryFailedRun', async () => {
+    const h = createHarness();
+    cleanups.push({ db: h.db, tmpDir: h.tmpDir });
+
+    const run = await h.orchestrator.startScheduledRun('2026-12-23#1');
+    expect(run!.status).toBe('AWAITING_APPROVAL');
+
+    // Only FAILED runs can be retried
+    await expect(h.orchestrator.retryFailedRun(run!.id)).rejects.toThrow(/only FAILED/i);
+
+    const published = await h.orchestrator.approveAndPublishRun(run!.id);
+    expect(published.status).toBe('PUBLISHED');
+
+    h.calls.length = 0;
+    await expect(h.orchestrator.reviseRun(published.id, 'troca a trilha')).rejects.toThrow(
+      /Cannot revise run/i,
+    );
+    await expect(h.orchestrator.discardRun(published.id)).rejects.toThrow(/Cannot discard run/i);
+    await expect(h.orchestrator.retryFailedRun(published.id)).rejects.toThrow(/only FAILED/i);
+    expect(h.calls).toHaveLength(0);
+
+    // Discarding an already DISCARDED run must throw and not spawn duplicate replacement
+    const second = await h.orchestrator.startScheduledRun('2026-12-23#2');
+    h.repo.updateRun(second!.id, { status: 'DISCARDED' });
+    h.calls.length = 0;
+    await expect(h.orchestrator.discardRun(second!.id)).rejects.toThrow(/Cannot discard run/i);
+    await expect(h.orchestrator.reviseRun(second!.id, 'muda cena 1')).rejects.toThrow(
+      /Cannot revise run/i,
+    );
+    expect(h.calls).toHaveLength(0);
+
+    // UPLOADED_PRIVATE is also terminal
+    const third = await h.orchestrator.startScheduledRun('2026-12-23#3');
+    h.repo.updateRun(third!.id, { status: 'UPLOADED_PRIVATE' });
+    await expect(h.orchestrator.reviseRun(third!.id, 'troca a trilha')).rejects.toThrow(
+      /Cannot revise run/i,
+    );
+    await expect(h.orchestrator.discardRun(third!.id)).rejects.toThrow(/Cannot discard run/i);
+  });
+
+  it('resumes failed narration_only and scenes_only revisions without skipping stages due to stale v1 artifacts', async () => {
+    let failNarrationOnV2 = true;
+    let failScene3OnV3 = true;
+    const h = createHarness({
+      failOnTool: (call) => {
+        if (call.name === 'generate_narration' && call.args.voice === 'Charon' && failNarrationOnV2) {
+          failNarrationOnV2 = false;
+          return new Error('Voice synthesis outage');
+        }
+        if (
+          call.name === 'generate_scene_visual' &&
+          call.args.sceneIndex === 3 &&
+          call.args.animateAi === true &&
+          failScene3OnV3
+        ) {
+          failScene3OnV3 = false;
+          return new Error('fal.ai timeout');
+        }
+        return null;
+      },
+    });
+    cleanups.push({ db: h.db, tmpDir: h.tmpDir });
+
+    const run = await h.orchestrator.startScheduledRun('2026-12-23#1');
+    expect(run!.status).toBe('AWAITING_APPROVAL');
+
+    // v2 narration_only fails even though v1 narration.wav & captions.json exist on disk
+    h.setNextRevisionPlan({ target: 'narration_only', overrides: { voice: 'Charon' } });
+    await expect(h.orchestrator.reviseRun(run!.id, 'troca a voz para Charon')).rejects.toThrow(
+      'Voice synthesis outage',
+    );
+    expect(h.repo.getRun(run!.id)?.status).toBe('FAILED');
+    expect(h.repo.getRun(run!.id)?.version).toBe(2);
+
+    h.calls.length = 0;
+    const retriedV2 = await h.orchestrator.retryFailedRun(run!.id);
+    expect(retriedV2.status).toBe('AWAITING_APPROVAL');
+    expect(retriedV2.version).toBe(2);
+    expect(h.calls.map((c) => c.name)).toEqual([
+      'generate_narration',
+      'render_short',
+      'submit_for_approval',
+    ]);
+    expect(h.calls[0]?.args.voice).toBe('Charon');
+
+    // v3 partial scenes_only with animateAi fails even though v1 scene-3.png exists on disk
+    h.setNextRevisionPlan({
+      target: 'scenes_only',
+      sceneIndices: [3],
+      instructions: 'Mais fumaça dramática',
+      overrides: { animateAi: true },
+    });
+    await expect(h.orchestrator.reviseRun(run!.id, 'anima a cena 3')).rejects.toThrow(
+      'fal.ai timeout',
+    );
+    expect(h.repo.getRun(run!.id)?.status).toBe('FAILED');
+    expect(h.repo.getRun(run!.id)?.version).toBe(3);
+    expect(h.repo.getRun(run!.id)?.overridesJson?.animateAi).toBeUndefined();
+
+    h.calls.length = 0;
+    const retriedV3 = await h.orchestrator.retryFailedRun(run!.id);
+    expect(retriedV3.status).toBe('AWAITING_APPROVAL');
+    expect(retriedV3.version).toBe(3);
+    expect(retriedV3.overridesJson?.animateAi).toBeUndefined();
+    expect(h.calls.map((c) => c.name)).toEqual([
+      'generate_scene_visual',
+      'render_short',
+      'submit_for_approval',
+    ]);
+    expect(h.calls[0]?.args).toMatchObject({
+      runId: run!.id,
+      sceneIndex: 3,
+      animateAi: true,
+    });
+    expect(String(h.calls[0]?.args.visualPrompt)).toContain('Mais fumaça dramática');
+    // Ensure prompt instruction was not duplicated on retry
+    const matches = String(h.calls[0]?.args.visualPrompt).match(/Mais fumaça dramática/g);
+    expect(matches).toHaveLength(1);
   });
 });

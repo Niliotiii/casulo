@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "tracks": [
+    {
+      "id": "suspense-01",
+      "mood": "suspense",
+      "title": "Suspense placeholder (replace with CC0 MP3/WAV)",
+      "file": "suspense-01.mp3",
+      "license": "CC0",
+      "sourceUrl": ""
+    },
+    {
+      "id": "science-01",
+      "mood": "science",
+      "title": "Science placeholder (replace with CC0 MP3/WAV)",
+      "file": "science-01.mp3",
+      "license": "CC0",
+      "sourceUrl": ""
+    },
+    {
+      "id": "finance-01",
+      "mood": "finance",
+      "title": "Finance placeholder (replace with CC0 MP3/WAV)",
+      "file": "finance-01.mp3",
+      "license": "CC0",
+      "sourceUrl": ""
+    },
+    {
+      "id": "history-01",
+      "mood": "history",
+      "title": "History placeholder (replace with CC0 MP3/WAV)",
+      "file": "history-01.mp3",
+      "license": "CC0",
+      "sourceUrl": ""
+    },
+    {
+      "id": "neutral-01",
+      "mood": "neutral",
+      "title": "Neutral placeholder (replace with CC0 MP3/WAV)",
+      "file": "neutral-01.mp3",
+      "license": "CC0",
+      "sourceUrl": ""
+    }
+  ]
+}

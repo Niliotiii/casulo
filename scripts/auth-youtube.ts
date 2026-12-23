@@ -53,8 +53,10 @@ async function main(): Promise<void> {
             .replace(/>/g, '&gt;');
           res.statusCode = 400;
           res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('Connection', 'close');
           res.end(`<h1>Autorização recusada</h1><p>${safeError}</p>`);
           server.close();
+          server.closeAllConnections();
           reject(new Error(`OAuth error: ${errorParam}`));
           return;
         }
@@ -63,8 +65,10 @@ async function main(): Promise<void> {
         if (returnedState !== state) {
           res.statusCode = 400;
           res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('Connection', 'close');
           res.end('<h1>Estado OAuth inválido</h1><p>Tente executar novamente.</p>');
           server.close();
+          server.closeAllConnections();
           reject(new Error('OAuth state mismatch'));
           return;
         }
@@ -73,8 +77,10 @@ async function main(): Promise<void> {
         if (!code) {
           res.statusCode = 400;
           res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('Connection', 'close');
           res.end('<h1>Código OAuth ausente</h1>');
           server.close();
+          server.closeAllConnections();
           reject(new Error('Missing authorization code in callback'));
           return;
         }
@@ -82,31 +88,38 @@ async function main(): Promise<void> {
         const { tokens } = await oauth2Client.getToken(code);
         res.statusCode = 200;
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.end(
-          '<h1>Autorização concluída!</h1><p>Você já pode fechar esta aba e copiar as variáveis do terminal para o arquivo <code>.env</code>.</p>',
-        );
+        res.setHeader('Connection', 'close');
+        await new Promise<void>((flushed) => {
+          res.end(
+            '<h1>Autorização concluída!</h1><p>Você já pode fechar esta aba e copiar as variáveis do terminal para o arquivo <code>.env</code>.</p>',
+            () => flushed(),
+          );
+        });
+
+        console.log('=== Cole estas linhas no seu .env ===\n');
+        console.log(`YOUTUBE_CLIENT_ID=${clientId}`);
+        console.log(`YOUTUBE_CLIENT_SECRET=${clientSecret}`);
+        console.log(`YOUTUBE_REFRESH_TOKEN=${tokens.refresh_token ?? ''}`);
+        console.log('');
+
+        if (!tokens.refresh_token) {
+          console.warn(
+            'AVISO: O Google não retornou refresh_token. Revogue o acesso anterior em https://myaccount.google.com/permissions e execute novamente.',
+          );
+        }
 
         server.close(() => {
-          console.log('=== Cole estas linhas no seu .env ===\n');
-          console.log(`YOUTUBE_CLIENT_ID=${clientId}`);
-          console.log(`YOUTUBE_CLIENT_SECRET=${clientSecret}`);
-          console.log(`YOUTUBE_REFRESH_TOKEN=${tokens.refresh_token ?? ''}`);
-          console.log('');
-
-          if (!tokens.refresh_token) {
-            console.warn(
-              'AVISO: O Google não retornou refresh_token. Revogue o acesso anterior em https://myaccount.google.com/permissions e execute novamente.',
-            );
-          }
-
           resolve();
         });
+        server.closeAllConnections();
       })().catch((err) => {
         if (!res.headersSent) {
           res.statusCode = 500;
+          res.setHeader('Connection', 'close');
           res.end('Internal error');
         }
         server.close();
+        server.closeAllConnections();
         reject(err);
       });
     });

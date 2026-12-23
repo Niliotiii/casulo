@@ -1,3 +1,4 @@
+import dns from 'node:dns';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -84,6 +85,7 @@ export function createHttpServer(options: CreateHttpServerOptions): http.Server 
 }
 
 async function bootstrap(): Promise<void> {
+  dns.setDefaultResultOrder('ipv4first');
   dotenv.config();
   const config = loadConfig(process.env);
 
@@ -195,14 +197,37 @@ async function bootstrap(): Promise<void> {
   scheduler.start();
   console.log(`[casulo] Scheduler started (${config.cronSchedules.join(', ')} @ ${config.timezone})`);
 
+  let shuttingDown = false;
+  let pollingRetryTimer: ReturnType<typeof setTimeout> | null = null;
+
   if (config.telegramMode === 'polling') {
-    void telegram.bot.start({
-      onStart: (botInfo) => {
-        console.log(`[casulo] Telegram bot @${botInfo.username} started in polling mode`);
-      },
-    }).catch((err) => {
-      console.error('[casulo] Telegram polling error:', err);
-    });
+    const startPollingLoop = (delayMs = 5_000): void => {
+      if (shuttingDown) {
+        return;
+      }
+      void telegram.bot
+        .start({
+          onStart: (botInfo) => {
+            delayMs = 5_000;
+            console.log(`[casulo] Telegram bot @${botInfo.username} started in polling mode`);
+          },
+        })
+        .catch((err) => {
+          if (shuttingDown) {
+            return;
+          }
+          const message = err instanceof Error ? err.message : String(err);
+          console.error(
+            `[casulo] Telegram polling error (retrying in ${Math.round(delayMs / 1000)}s): ${message}`,
+          );
+          const nextDelay = Math.min(delayMs * 2, 30_000);
+          pollingRetryTimer = setTimeout(() => {
+            pollingRetryTimer = null;
+            startPollingLoop(nextDelay);
+          }, delayMs);
+        });
+    };
+    startPollingLoop();
   } else if (config.telegramWebhookUrl) {
     await telegram.bot.api.setWebhook(config.telegramWebhookUrl, {
       secret_token: config.telegramWebhookSecret,
@@ -214,12 +239,15 @@ async function bootstrap(): Promise<void> {
     );
   }
 
-  let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
     if (shuttingDown) {
       return;
     }
     shuttingDown = true;
+    if (pollingRetryTimer) {
+      clearTimeout(pollingRetryTimer);
+      pollingRetryTimer = null;
+    }
     console.log(`[casulo] Received ${signal}, shutting down...`);
     scheduler.stop();
     if (config.telegramMode === 'polling') {

@@ -1,0 +1,249 @@
+import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
+import { loadConfig } from './config.js';
+import { CasuloRepository } from './db/repository.js';
+import { openDatabase } from './db/schema.js';
+import { InternalMcpClient } from './mcp/client.js';
+import {
+  createCasuloMcpServer,
+  createMcpHttpHandler,
+  type McpToolDeps,
+} from './mcp/server.js';
+import { PipelineOrchestrator } from './orchestrator/pipeline.js';
+import { PipelineScheduler } from './orchestrator/scheduler.js';
+import { FalVideoAnimator } from './providers/fal-video.js';
+import { GeminiProvider } from './providers/gemini.js';
+import { GeminiTtsProvider } from './providers/tts.js';
+import { YouTubePublisher } from './providers/youtube.js';
+import { ArtifactStore } from './storage/artifacts.js';
+import { createTelegramBot, type TelegramController } from './telegram/bot.js';
+
+export interface CreateHttpServerOptions {
+  webhookHandler?: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+  mcpHandler?: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+  getHealth?: () => Record<string, unknown>;
+}
+
+function sendJson(res: ServerResponse, statusCode: number, payload: Record<string, unknown>): void {
+  res.statusCode = statusCode;
+  res.setHeader('Content-Type', 'application/json');
+  res.end(JSON.stringify(payload));
+}
+
+export function createHttpServer(options: CreateHttpServerOptions): http.Server {
+  return http.createServer((req, res) => {
+    void (async () => {
+      const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
+
+      if (pathname === '/health' && (req.method === 'GET' || req.method === 'HEAD')) {
+        const extra = options.getHealth?.() ?? {};
+        const body = JSON.stringify({
+          status: 'ok',
+          timestamp: new Date().toISOString(),
+          ...extra,
+        });
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(req.method === 'HEAD' ? undefined : body);
+        return;
+      }
+
+      if (pathname === '/telegram/webhook') {
+        if (!options.webhookHandler) {
+          sendJson(res, 404, { error: 'Telegram webhook endpoint disabled' });
+          return;
+        }
+        await options.webhookHandler(req, res);
+        return;
+      }
+
+      if (pathname === '/mcp') {
+        if (!options.mcpHandler) {
+          sendJson(res, 404, { error: 'MCP HTTP endpoint disabled' });
+          return;
+        }
+        if (req.method !== 'POST' && req.method !== 'GET' && req.method !== 'DELETE') {
+          res.setHeader('Allow', 'POST, GET, DELETE');
+          sendJson(res, 405, { error: 'Method Not Allowed' });
+          return;
+        }
+        await options.mcpHandler(req, res);
+        return;
+      }
+
+      sendJson(res, 404, { error: 'Not Found' });
+    })().catch((err) => {
+      console.error('[http] unhandled request error:', err);
+      if (!res.headersSent) {
+        sendJson(res, 500, { error: 'Internal Server Error' });
+      }
+    });
+  });
+}
+
+async function bootstrap(): Promise<void> {
+  dotenv.config();
+  const config = loadConfig(process.env);
+
+  if (config.telegramMode === 'webhook' && !config.telegramWebhookSecret) {
+    throw new Error('TELEGRAM_WEBHOOK_SECRET is required when TELEGRAM_MODE=webhook');
+  }
+  if (config.mcpHttpEnabled && !config.mcpHttpToken) {
+    throw new Error('MCP_HTTP_TOKEN is required when MCP_HTTP_ENABLED=true');
+  }
+
+  const db = openDatabase(path.join(config.dataDir, 'casulo.db'));
+  const repo = new CasuloRepository(db);
+  const store = new ArtifactStore(config.dataDir);
+  const gemini = new GeminiProvider(config.geminiApiKey, {
+    defaultLlmModel: config.defaultLlmModel,
+    defaultImageModel: config.defaultImageModel,
+  });
+  const tts = new GeminiTtsProvider(config.geminiApiKey, {
+    defaultModel: config.defaultTtsModel,
+    defaultVoice: config.defaultTtsVoice,
+  });
+  const youtube = new YouTubePublisher({
+    clientId: config.youtubeClientId,
+    clientSecret: config.youtubeClientSecret,
+    refreshToken: config.youtubeRefreshToken,
+  });
+  const videoAnimator = config.falApiKey ? new FalVideoAnimator(config.falApiKey) : null;
+
+  // Late-bound reference breaks the circular dependency between MCP tools / orchestrator and TelegramController.
+  const telegramRef: { current?: TelegramController } = {};
+
+  const toolDeps: McpToolDeps = {
+    repo,
+    store,
+    gemini,
+    tts,
+    youtube,
+    musicDir: config.musicDir,
+    groqApiKey: config.groqApiKey,
+    videoAnimator,
+    llmModel: config.defaultLlmModel,
+    notifyOwner: async (runId) => {
+      if (!telegramRef.current) {
+        throw new Error('Telegram controller is not initialized');
+      }
+      return telegramRef.current.sendApprovalPreview(runId);
+    },
+  };
+
+  const mcpServerFactory = () => createCasuloMcpServer(toolDeps);
+  const mcpClient = InternalMcpClient.inMemory(mcpServerFactory());
+  await mcpClient.connect();
+
+  const orchestrator = new PipelineOrchestrator({
+    mcp: mcpClient,
+    repo,
+    store,
+    gemini,
+    config,
+    notifyOwnerAlert: async (message) => {
+      await telegramRef.current?.notifyText(message);
+    },
+    notifyRunFailed: async (runId, errorMessage) => {
+      await telegramRef.current?.notifyRunFailed(runId, errorMessage);
+    },
+  });
+
+  const scheduler = new PipelineScheduler({
+    orchestrator,
+    repo,
+    store,
+    config,
+  });
+
+  const telegram = createTelegramBot({
+    config,
+    repo,
+    store,
+    orchestrator,
+    scheduler,
+  });
+  telegramRef.current = telegram;
+
+  const mcpHandler =
+    config.mcpHttpEnabled && config.mcpHttpToken
+      ? createMcpHttpHandler(mcpServerFactory, config.mcpHttpToken)
+      : undefined;
+
+  const server = createHttpServer({
+    webhookHandler:
+      config.telegramMode === 'webhook' || config.telegramWebhookSecret
+        ? telegram.webhookMiddleware()
+        : undefined,
+    mcpHandler,
+    getHealth: () => ({
+      mode: config.telegramMode,
+      schedulerPaused: scheduler.isPaused(),
+      pendingApprovals: repo.countByStatus('AWAITING_APPROVAL'),
+    }),
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(config.port, () => resolve());
+  });
+  console.log(`[casulo] HTTP server listening on port ${config.port}`);
+
+  scheduler.start();
+  console.log(`[casulo] Scheduler started (${config.cronSchedules.join(', ')} @ ${config.timezone})`);
+
+  if (config.telegramMode === 'polling') {
+    void telegram.bot.start({
+      onStart: (botInfo) => {
+        console.log(`[casulo] Telegram bot @${botInfo.username} started in polling mode`);
+      },
+    }).catch((err) => {
+      console.error('[casulo] Telegram polling error:', err);
+    });
+  } else if (config.telegramWebhookUrl) {
+    await telegram.bot.api.setWebhook(config.telegramWebhookUrl, {
+      secret_token: config.telegramWebhookSecret,
+    });
+    console.log(`[casulo] Telegram webhook registered: ${config.telegramWebhookUrl}`);
+  } else {
+    console.log(
+      '[casulo] TELEGRAM_MODE=webhook without TELEGRAM_WEBHOOK_URL; register the webhook externally with secret_token.',
+    );
+  }
+
+  let shuttingDown = false;
+  const shutdown = async (signal: string): Promise<void> => {
+    if (shuttingDown) {
+      return;
+    }
+    shuttingDown = true;
+    console.log(`[casulo] Received ${signal}, shutting down...`);
+    scheduler.stop();
+    if (config.telegramMode === 'polling') {
+      await telegram.bot.stop();
+    }
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await mcpClient.close();
+    db.close();
+  };
+
+  process.once('SIGINT', () => {
+    void shutdown('SIGINT').finally(() => process.exit(0));
+  });
+  process.once('SIGTERM', () => {
+    void shutdown('SIGTERM').finally(() => process.exit(0));
+  });
+}
+
+const isEntrypoint =
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isEntrypoint) {
+  bootstrap().catch((err) => {
+    console.error('[casulo] fatal startup error:', err);
+    process.exit(1);
+  });
+}

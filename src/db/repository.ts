@@ -84,6 +84,7 @@ export class CasuloRepository {
   private readonly listRecentCategoriesStmt: Database.Statement;
   private readonly insertRevisionStmt: Database.Statement;
   private readonly insertPublishedStmt: Database.Statement;
+  private readonly getPublishedByRunIdStmt: Database.Statement;
   private readonly listRetentionCandidatesStmt: Database.Statement;
   private readonly getSettingStmt: Database.Statement;
   private readonly upsertSettingStmt: Database.Statement;
@@ -176,6 +177,13 @@ export class CasuloRepository {
       INSERT INTO published_history (
         id, run_id, category, topic, hook_formula, youtube_video_id, youtube_url, title, published_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    this.getPublishedByRunIdStmt = db.prepare(`
+      SELECT * FROM published_history
+      WHERE run_id = ?
+      ORDER BY published_at DESC, rowid DESC
+      LIMIT 1
     `);
 
     this.listRetentionCandidatesStmt = db.prepare(`
@@ -323,6 +331,38 @@ export class CasuloRepository {
     );
 
     return record;
+  }
+
+  getPublishedByRunId(runId: string): PublishedRecord | null {
+    const row = this.getPublishedByRunIdStmt.get(runId) as
+      | {
+          id: string;
+          run_id: string;
+          category: Category;
+          topic: string;
+          hook_formula: string;
+          youtube_video_id: string;
+          youtube_url: string;
+          title: string;
+          published_at: string;
+        }
+      | undefined;
+
+    if (!row) {
+      return null;
+    }
+
+    return {
+      id: row.id,
+      runId: row.run_id,
+      category: row.category,
+      topic: row.topic,
+      hookFormula: row.hook_formula,
+      youtubeVideoId: row.youtube_video_id,
+      youtubeUrl: row.youtube_url,
+      title: row.title,
+      publishedAt: row.published_at,
+    };
   }
 
   listExpiredArtifactRunIds(retentionDays: number, nowIso?: string): string[] {

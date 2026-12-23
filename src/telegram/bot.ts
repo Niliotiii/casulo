@@ -1,0 +1,549 @@
+import crypto from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { Bot, InlineKeyboard, InputFile, webhookCallback } from 'grammy';
+import type { AppConfig } from '../config.js';
+import type { CasuloRepository } from '../db/repository.js';
+import type { PipelineOrchestrator } from '../orchestrator/pipeline.js';
+import type { PipelineScheduler } from '../orchestrator/scheduler.js';
+import type { ArtifactStore } from '../storage/artifacts.js';
+import {
+  CATEGORIES,
+  type CaptionTrack,
+  type Category,
+  type ResearchDossier,
+  type ScriptStoryboard,
+} from '../types.js';
+
+const TELEGRAM_MESSAGE_LIMIT = 4096;
+const TELEGRAM_CAPTION_LIMIT = 1024;
+const CATEGORY_SET = new Set<string>(CATEGORIES);
+
+export interface TelegramBotDeps {
+  config: AppConfig;
+  repo: CasuloRepository;
+  store: ArtifactStore;
+  orchestrator: Pick<
+    PipelineOrchestrator,
+    'startManualRun' | 'approveAndPublishRun' | 'reviseRun' | 'discardRun' | 'retryFailedRun'
+  >;
+  scheduler: Pick<PipelineScheduler, 'pause' | 'resume' | 'isPaused'>;
+  bot?: Bot;
+}
+
+export interface ApprovalPreviewResult {
+  telegramMessageId: number;
+  telegramVideoMessageId: number;
+}
+
+export interface TelegramController {
+  bot: Bot;
+  sendApprovalPreview(runId: string): Promise<ApprovalPreviewResult>;
+  notifyText(message: string): Promise<void>;
+  notifyRunFailed(runId: string, errorMessage: string): Promise<void>;
+  webhookMiddleware(): (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+}
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const digestA = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const digestB = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(digestA, digestB) && a.length === b.length;
+}
+
+export function verifyTelegramWebhookSecret(
+  headerValue: string | string[] | undefined,
+  expectedSecret: string | undefined,
+): boolean {
+  if (!expectedSecret) {
+    return false;
+  }
+  if (typeof headerValue !== 'string' || headerValue.length === 0) {
+    return false;
+  }
+  return timingSafeStringEqual(headerValue, expectedSecret);
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function truncateText(text: string, maxLength: number): string {
+  if (text.length <= maxLength) {
+    return text;
+  }
+  return `${text.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
+}
+
+function normalizeCategoryArg(raw: string): Category | null {
+  const normalized = raw
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (!CATEGORY_SET.has(normalized)) {
+    return null;
+  }
+  return normalized as Category;
+}
+
+async function tryReadJson<T>(
+  store: ArtifactStore,
+  runId: string,
+  filename: string,
+): Promise<T | null> {
+  try {
+    return await store.readJson<T>(runId, filename);
+  } catch {
+    return null;
+  }
+}
+
+function formatSourcesBlock(research: ResearchDossier | null): string {
+  if (!research?.facts?.length) {
+    return '• Nenhuma fonte registrada.';
+  }
+
+  const seenUrls = new Set<string>();
+  const lines: string[] = [];
+  for (const fact of research.facts) {
+    const url = fact.sourceUrl?.trim();
+    if (!url || seenUrls.has(url)) {
+      continue;
+    }
+    seenUrls.add(url);
+    const title = escapeHtml(fact.sourceTitle?.trim() || url);
+    const safeUrl = escapeHtml(url);
+    lines.push(`• <a href="${safeUrl}">${title}</a> (${safeUrl})`);
+    if (lines.length >= 8) {
+      break;
+    }
+  }
+
+  return lines.length > 0 ? lines.join('\n') : '• Nenhuma fonte registrada.';
+}
+
+function buildApprovalSummaryHtml(params: {
+  runId: string;
+  version: number;
+  category: Category;
+  topic: string;
+  hookFormula: string;
+  durationSec: number | null;
+  script: ScriptStoryboard | null;
+  research: ResearchDossier | null;
+  musicTrack: string;
+  llmModel: string;
+  imageModel: string;
+  ttsLabel: string;
+  videoLabel: string;
+  estimatedCostUsd: number;
+}): string {
+  const headerLines = [
+    `<b>🎬 Prévia para Aprovação — #${escapeHtml(params.runId)} (v${params.version})</b>`,
+    `<b>Categoria:</b> ${escapeHtml(params.category)}`,
+    `<b>Tema:</b> ${escapeHtml(params.topic)}`,
+    `<b>Fórmula:</b> ${escapeHtml(params.hookFormula)}`,
+    `<b>Duração:</b> ${params.durationSec !== null ? `${params.durationSec.toFixed(1)}s` : 'não informada'}`,
+  ];
+
+  const footerLines = [
+    '',
+    '<b>Fontes pesquisadas:</b>',
+    formatSourcesBlock(params.research),
+    '',
+    `<b>Trilha:</b> ${escapeHtml(params.musicTrack)}`,
+    `<b>Modelos:</b> LLM ${escapeHtml(params.llmModel)} | Img ${escapeHtml(params.imageModel)} | TTS ${escapeHtml(params.ttsLabel)} | Vídeo ${escapeHtml(params.videoLabel)}`,
+    `<b>Custo estimado:</b> $${params.estimatedCostUsd.toFixed(4)}`,
+  ];
+
+  const header = headerLines.join('\n');
+  const footer = footerLines.join('\n');
+  const rawScript = params.script?.narrationText?.trim() || '(roteiro indisponível)';
+  const scriptPrefix = '\n\n<b>Roteiro completo:</b>\n';
+  const availableForScript =
+    TELEGRAM_MESSAGE_LIMIT - header.length - scriptPrefix.length - footer.length;
+
+  let scriptSection = escapeHtml(rawScript);
+  if (availableForScript <= 32) {
+    scriptSection = '(roteiro omitido por limite de tamanho)';
+  } else if (scriptSection.length > availableForScript) {
+    let limit = Math.min(rawScript.length, availableForScript);
+    scriptSection = escapeHtml(truncateText(rawScript, limit));
+    while (scriptSection.length > availableForScript && limit > 20) {
+      limit = Math.floor(limit * 0.85);
+      scriptSection = escapeHtml(truncateText(rawScript, limit));
+    }
+  }
+
+  return `${header}${scriptPrefix}${scriptSection}${footer}`;
+}
+
+function getHelpText(): string {
+  return [
+    'Comandos disponíveis:',
+    '• /gerar [categoria] — inicia geração manual (financas, tecnologia, ciencia, historia)',
+    '• /status — mostra fila pendente, falhas, publicados e estado do agendador',
+    '• /config — exibe modelos padrão, horários cron, timezone e limites',
+    '• /pausar — pausa os agendamentos automáticos',
+    '• /retomar — retoma os agendamentos automáticos',
+    '',
+    'Para ajustar um vídeo pendente, clique em "✏️ Reprovar / Ajustar" ou responda diretamente à mensagem do vídeo ou do resumo.',
+  ].join('\n');
+}
+
+export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
+  const { config, repo, store, orchestrator, scheduler } = deps;
+  const bot = deps.bot ?? new Bot(config.telegramBotToken);
+  const ownerChatId = String(config.telegramOwnerChatId);
+
+  let pendingRevisionRunId: string | null = null;
+
+  // Owner-only security guard MUST run before every command, message, and callback handler.
+  bot.use(async (ctx, next) => {
+    const chatId = ctx.chat?.id;
+    if (chatId === undefined || String(chatId) !== ownerChatId) {
+      return;
+    }
+    await next();
+  });
+
+  bot.command('gerar', async (ctx) => {
+    const rawArg = typeof ctx.match === 'string' ? ctx.match.trim() : '';
+    let category: Category | undefined;
+    if (rawArg.length > 0) {
+      const normalized = normalizeCategoryArg(rawArg);
+      if (!normalized) {
+        await ctx.reply(
+          `Categoria inválida: "${rawArg}". Use uma de: ${CATEGORIES.join(', ')}.`,
+        );
+        return;
+      }
+      category = normalized;
+    }
+
+    try {
+      const run = await orchestrator.startManualRun(category);
+      await ctx.reply(
+        `✅ Geração manual concluída: #${run.id} (${run.category}) — status: ${run.status}.`,
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      await ctx.reply(`❌ Erro ao iniciar geração manual: ${truncateText(message, 600)}`);
+    }
+  });
+
+  bot.command('status', async (ctx) => {
+    const pending = repo.countByStatus('AWAITING_APPROVAL');
+    const failed = repo.countByStatus('FAILED');
+    const published = repo.countByStatus('PUBLISHED');
+    const uploadedPrivate = repo.countByStatus('UPLOADED_PRIVATE');
+    const paused = scheduler.isPaused();
+
+    const lines = [
+      '📊 Status do Casulo',
+      `Agendador: ${paused ? '⏸️ Pausado' : '▶️ Ativo'}`,
+      `Pendentes de aprovação: ${pending}`,
+      `Publicados: ${published}`,
+      ...(uploadedPrivate > 0 ? [`Enviados como privados (UPLOADED_PRIVATE): ${uploadedPrivate}`] : []),
+      `Falhas: ${failed}`,
+    ];
+
+    await ctx.reply(lines.join('\n'));
+  });
+
+  bot.command('config', async (ctx) => {
+    const lines = [
+      '⚙️ Configuração atual',
+      `LLM padrão: ${config.defaultLlmModel}`,
+      `Imagem padrão: ${config.defaultImageModel}`,
+      `TTS padrão: ${config.defaultTtsModel} (${config.defaultTtsVoice})`,
+      `Cron: ${config.cronSchedules.join(', ')}`,
+      `Timezone: ${config.timezone}`,
+      `Limite de pendentes: ${config.maxPendingApprovals}`,
+      `Limite de substituições por slot: ${config.maxAutoReplacementsPerSlot}`,
+      `Retenção de artefatos: ${config.retentionDays} dias`,
+      `Modo Telegram: ${config.telegramMode}`,
+      `Groq Whisper: ${config.groqApiKey ? 'ativo' : 'fallback proporcional'}`,
+      `fal.ai (vídeo IA): ${config.falApiKey ? 'ativo sob demanda' : 'não configurado'}`,
+    ];
+
+    await ctx.reply(lines.join('\n'));
+  });
+
+  bot.command('pausar', async (ctx) => {
+    scheduler.pause();
+    await ctx.reply('⏸️ Agendador pausado. Nenhum novo Short automático será iniciado até /retomar.');
+  });
+
+  bot.command('retomar', async (ctx) => {
+    scheduler.resume();
+    await ctx.reply('▶️ Agendador retomado. Os próximos horários do cron voltarão a gerar Shorts.');
+  });
+
+  bot.on('callback_query:data', async (ctx) => {
+    const data = ctx.callbackQuery.data;
+    const separatorIdx = data.indexOf(':');
+    if (separatorIdx <= 0) {
+      await ctx.answerCallbackQuery({ text: 'Ação desconhecida.' });
+      return;
+    }
+
+    const action = data.slice(0, separatorIdx);
+    const runId = data.slice(separatorIdx + 1).trim();
+    if (!runId) {
+      await ctx.answerCallbackQuery({ text: 'ID da execução inválido.' });
+      return;
+    }
+
+    if (action === 'approve') {
+      await ctx.answerCallbackQuery({ text: 'Publicando no YouTube...' });
+      try {
+        const result = await orchestrator.approveAndPublishRun(runId);
+        const published = repo.getPublishedByRunId(runId);
+        if (result.status === 'UPLOADED_PRIVATE') {
+          const studioUrl = published?.youtubeVideoId
+            ? `https://studio.youtube.com/video/${published.youtubeVideoId}/edit`
+            : 'https://studio.youtube.com';
+          await ctx.reply(
+            [
+              `🔒 Short #${runId} enviado com status UPLOADED_PRIVATE.`,
+              'Enquanto o app OAuth do YouTube estiver sem auditoria pública, o vídeo entra como privado.',
+              `Abrir no YouTube Studio para publicar com 1 toque: ${studioUrl}`,
+            ].join('\n'),
+          );
+          return;
+        }
+
+        const youtubeUrl = published?.youtubeUrl ?? '(URL não encontrada)';
+        await ctx.reply(`✅ Short #${runId} publicado no YouTube!\n${youtubeUrl}`);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        await ctx.reply(`❌ Falha ao publicar #${runId}: ${truncateText(message, 600)}`);
+      }
+      return;
+    }
+
+    if (action === 'revise') {
+      pendingRevisionRunId = runId;
+      await ctx.answerCallbackQuery({ text: 'Envie o ajuste desejado.' });
+      await ctx.reply(
+        `✏️ Envie o texto com o ajuste desejado para #${runId} (ex.: "troca a trilha", "deixa a cena 2 mais escura", "anima em vídeo IA").`,
+      );
+      return;
+    }
+
+    if (action === 'discard') {
+      await ctx.answerCallbackQuery({ text: 'Descartando...' });
+      try {
+        const result = await orchestrator.discardRun(runId);
+        if (result.capReached) {
+          await ctx.reply(
+            `🗑️ Short #${runId} descartado. Limite de substituições automáticas atingido (${config.maxAutoReplacementsPerSlot}); nenhuma nova execução foi iniciada.`,
+          );
+          return;
+        }
+        if (result.replacement) {
+          await ctx.reply(
+            `🗑️ Short #${runId} descartado. Substituição automática #${result.replacement.id} criada (status: ${result.replacement.status}).`,
+          );
+          return;
+        }
+        await ctx.reply(`🗑️ Short #${runId} descartado.`);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        await ctx.reply(`❌ Falha ao descartar #${runId}: ${truncateText(message, 600)}`);
+      }
+      return;
+    }
+
+    if (action === 'retry') {
+      await ctx.answerCallbackQuery({ text: 'Retomando execução...' });
+      try {
+        const retried = await orchestrator.retryFailedRun(runId);
+        await ctx.reply(`🔁 Execução #${runId} retomada — status atual: ${retried.status}.`);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        await ctx.reply(`❌ Falha ao retomar #${runId}: ${truncateText(message, 600)}`);
+      }
+      return;
+    }
+
+    await ctx.answerCallbackQuery({ text: 'Ação desconhecida.' });
+  });
+
+  bot.on('message:text', async (ctx) => {
+    const text = ctx.message.text.trim();
+    if (!text) {
+      return;
+    }
+    if (text.startsWith('/')) {
+      await ctx.reply(getHelpText());
+      return;
+    }
+
+    const replyToMessageId = ctx.message.reply_to_message?.message_id;
+    let targetRunId: string | null = null;
+
+    if (replyToMessageId !== undefined) {
+      const matchedRun = repo.getRunByTelegramMessageId(replyToMessageId);
+      if (matchedRun) {
+        targetRunId = matchedRun.id;
+      }
+    }
+
+    if (!targetRunId && pendingRevisionRunId) {
+      targetRunId = pendingRevisionRunId;
+      pendingRevisionRunId = null;
+    } else if (targetRunId && pendingRevisionRunId === targetRunId) {
+      pendingRevisionRunId = null;
+    }
+
+    if (!targetRunId) {
+      await ctx.reply(getHelpText());
+      return;
+    }
+
+    try {
+      const updated = await orchestrator.reviseRun(targetRunId, text);
+      await ctx.reply(
+        `✅ Revisão de #${targetRunId} concluída (v${updated.version} — status: ${updated.status}).`,
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      await ctx.reply(`❌ Erro ao revisar #${targetRunId}: ${truncateText(message, 600)}`);
+    }
+  });
+
+  async function sendApprovalPreview(runId: string): Promise<ApprovalPreviewResult> {
+    const run = repo.getRun(runId);
+    if (!run) {
+      throw new Error(`Run not found for Telegram preview: ${runId}`);
+    }
+
+    const videoPath = store.getOutputVideoPath(runId, run.version);
+    if (!store.exists(videoPath)) {
+      throw new Error(
+        `Rendered video not found for Telegram preview (${runId} v${run.version}): ${videoPath}`,
+      );
+    }
+
+    const [script, research, captions] = await Promise.all([
+      tryReadJson<ScriptStoryboard>(store, runId, 'script.json'),
+      tryReadJson<ResearchDossier>(store, runId, 'research.json'),
+      tryReadJson<CaptionTrack>(store, runId, 'captions.json'),
+    ]);
+
+    const topic = run.topic?.trim() || research?.topic?.trim() || run.id;
+    const hookFormula = run.hookFormula?.trim() || '(não registrada)';
+    const durationSec = captions?.durationSec ?? script?.estimatedSeconds ?? null;
+    const musicTrack =
+      repo.getSetting(`run:${runId}:music_track`) ||
+      run.overridesJson?.musicTrackId ||
+      'sem trilha';
+    const llmModel = run.overridesJson?.llmModel ?? config.defaultLlmModel;
+    const imageModel = run.overridesJson?.imageModel ?? config.defaultImageModel;
+    const ttsLabel = `${run.overridesJson?.ttsProvider ?? 'gemini'} (${run.overridesJson?.ttsVoice ?? config.defaultTtsVoice})`;
+    const videoLabel = run.overridesJson?.animateAi
+      ? (run.overridesJson?.videoModel ?? 'fal.ai')
+      : 'desativado (Ken Burns)';
+
+    const videoCaption = truncateText(`#${run.id} • ${run.category} • ${topic}`, TELEGRAM_CAPTION_LIMIT);
+    const videoMsg = await bot.api.sendVideo(config.telegramOwnerChatId, new InputFile(videoPath), {
+      caption: videoCaption,
+    });
+
+    const summaryHtml = buildApprovalSummaryHtml({
+      runId: run.id,
+      version: run.version,
+      category: run.category,
+      topic,
+      hookFormula,
+      durationSec,
+      script,
+      research,
+      musicTrack,
+      llmModel,
+      imageModel,
+      ttsLabel,
+      videoLabel,
+      estimatedCostUsd: run.estimatedCostUsd,
+    });
+
+    const keyboard = new InlineKeyboard()
+      .text('✅ Aprovar e Publicar', `approve:${run.id}`)
+      .row()
+      .text('✏️ Reprovar / Ajustar', `revise:${run.id}`)
+      .text('🗑️ Descartar', `discard:${run.id}`);
+
+    const summaryMsg = await bot.api.sendMessage(config.telegramOwnerChatId, summaryHtml, {
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      reply_markup: keyboard,
+    });
+
+    return {
+      telegramMessageId: summaryMsg.message_id,
+      telegramVideoMessageId: videoMsg.message_id,
+    };
+  }
+
+  async function notifyText(message: string): Promise<void> {
+    await bot.api.sendMessage(
+      config.telegramOwnerChatId,
+      truncateText(message, TELEGRAM_MESSAGE_LIMIT),
+    );
+  }
+
+  async function notifyRunFailed(runId: string, errorMessage: string): Promise<void> {
+    const keyboard = new InlineKeyboard().text('🔁 Tentar novamente', `retry:${runId}`);
+    const body = truncateText(
+      `❌ Falha na execução #${runId}\nErro: ${errorMessage}`,
+      TELEGRAM_MESSAGE_LIMIT,
+    );
+    await bot.api.sendMessage(config.telegramOwnerChatId, body, {
+      reply_markup: keyboard,
+    });
+  }
+
+  function webhookMiddleware(): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
+    const handleUpdate = webhookCallback(bot, 'http', {
+      onTimeout: 'return',
+      timeoutMilliseconds: 10_000,
+    });
+
+    return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+      if (req.method !== 'POST') {
+        res.statusCode = 405;
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Allow', 'POST');
+        res.end(JSON.stringify({ error: 'Method Not Allowed' }));
+        return;
+      }
+
+      const mustValidateSecret =
+        config.telegramMode === 'webhook' || Boolean(config.telegramWebhookSecret);
+      if (mustValidateSecret) {
+        const providedSecret = req.headers['x-telegram-bot-api-secret-token'];
+        if (!verifyTelegramWebhookSecret(providedSecret, config.telegramWebhookSecret)) {
+          res.statusCode = 401;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ error: 'Unauthorized' }));
+          return;
+        }
+      }
+
+      await handleUpdate(req, res);
+    };
+  }
+
+  return {
+    bot,
+    sendApprovalPreview,
+    notifyText,
+    notifyRunFailed,
+    webhookMiddleware,
+  };
+}

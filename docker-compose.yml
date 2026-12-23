@@ -1,0 +1,16 @@
+services:
+  casulo:
+    build: .
+    container_name: casulo
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /app/data
+      MUSIC_DIR: /app/assets/music
+      PORT: ${PORT:-3000}
+    ports:
+      - "${PORT:-3000}:3000"
+    volumes:
+      - ./data:/app/data
+      - ./assets/music:/app/assets/music:ro

@@ -114,7 +114,16 @@ function buildScriptPrompt(params: {
     '- musicMood deve ser um de: suspense, science, finance, history, neutral.',
     '- factCheckNotes deve listar os dados/fontes do dossiê efetivamente citados.',
     '',
-    'Responda EXCLUSIVAMENTE com JSON válido seguindo o schema solicitado.',
+    'Responda EXCLUSIVAMENTE com um objeto JSON válido com estas chaves exatas:',
+    '{',
+    '  "narrationText": string,',
+    '  "estimatedSeconds": number,',
+    '  "scenes": [',
+    '    { "index": number, "durationSec": number, "visualPrompt": string, "cameraMotion": "zoom_in"|"zoom_out"|"pan_left"|"pan_right"|"diagonal_drift", "overlayEmphasis"?: string }',
+    '  ],',
+    '  "musicMood": "suspense"|"science"|"finance"|"history"|"neutral",',
+    '  "factCheckNotes": string[]',
+    '}',
   ]
     .filter((line): line is string => line !== undefined)
     .join('\n');

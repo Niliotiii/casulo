@@ -100,6 +100,85 @@ function parseJsonResponse<T>(
   return schema.parse(parsed);
 }
 
+function isOptionalZod(schema: z.ZodTypeAny): boolean {
+  const typeName = (schema._def as { typeName?: string }).typeName;
+  if (typeName === 'ZodOptional' || typeName === 'ZodDefault') {
+    return true;
+  }
+  if (typeName === 'ZodEffects') {
+    return isOptionalZod((schema._def as { schema: z.ZodTypeAny }).schema);
+  }
+  return false;
+}
+
+export function zodToJsonSchema(schema: z.ZodTypeAny): Record<string, unknown> {
+  const def = schema._def as Record<string, unknown>;
+  const typeName = def.typeName as string | undefined;
+
+  switch (typeName) {
+    case 'ZodOptional':
+    case 'ZodDefault':
+      return zodToJsonSchema(def.innerType as z.ZodTypeAny);
+    case 'ZodNullable': {
+      const inner = zodToJsonSchema(def.innerType as z.ZodTypeAny);
+      return { anyOf: [inner, { type: 'null' }] };
+    }
+    case 'ZodEffects':
+      return zodToJsonSchema(def.schema as z.ZodTypeAny);
+    case 'ZodString':
+      return { type: 'string' };
+    case 'ZodNumber': {
+      const checks = (def.checks as Array<{ kind?: string }> | undefined) ?? [];
+      const isInt = checks.some((c) => c.kind === 'int');
+      return { type: isInt ? 'integer' : 'number' };
+    }
+    case 'ZodBoolean':
+      return { type: 'boolean' };
+    case 'ZodEnum':
+      return { type: 'string', enum: [...(def.values as string[])] };
+    case 'ZodLiteral':
+      return { const: def.value };
+    case 'ZodUnion':
+      return {
+        anyOf: (def.options as z.ZodTypeAny[]).map((opt) => zodToJsonSchema(opt)),
+      };
+    case 'ZodArray': {
+      const out: Record<string, unknown> = {
+        type: 'array',
+        items: zodToJsonSchema(def.type as z.ZodTypeAny),
+      };
+      const minLength = def.minLength as { value?: number } | null | undefined;
+      const maxLength = def.maxLength as { value?: number } | null | undefined;
+      if (typeof minLength?.value === 'number') out.minItems = minLength.value;
+      if (typeof maxLength?.value === 'number') out.maxItems = maxLength.value;
+      return out;
+    }
+    case 'ZodObject': {
+      const shapeFn = def.shape as (() => Record<string, z.ZodTypeAny>) | Record<string, z.ZodTypeAny>;
+      const shape = typeof shapeFn === 'function' ? shapeFn() : shapeFn;
+      const properties: Record<string, unknown> = {};
+      const required: string[] = [];
+      for (const [key, fieldSchema] of Object.entries(shape)) {
+        properties[key] = zodToJsonSchema(fieldSchema);
+        if (!isOptionalZod(fieldSchema)) {
+          required.push(key);
+        }
+      }
+      const out: Record<string, unknown> = {
+        type: 'object',
+        properties,
+        additionalProperties: false,
+      };
+      if (required.length > 0) {
+        out.required = required;
+      }
+      return out;
+    }
+    default:
+      return {};
+  }
+}
+
 export class GeminiProvider {
   private readonly client: GoogleGenAI;
   private readonly defaultLlmModel: string;
@@ -242,12 +321,14 @@ export class GeminiProvider {
 
   async generateStructuredJson<T>(input: GenerateStructuredJsonInput<T>): Promise<T> {
     const model = input.model ?? this.defaultLlmModel;
+    const responseJsonSchema = zodToJsonSchema(input.schema);
     const response = await withRetry(() =>
       this.client.models.generateContent({
         model,
         contents: input.prompt,
         config: {
           responseMimeType: 'application/json',
+          ...(Object.keys(responseJsonSchema).length > 0 ? { responseJsonSchema } : {}),
           ...(input.systemInstruction ? { systemInstruction: input.systemInstruction } : {}),
           ...(input.temperature !== undefined ? { temperature: input.temperature } : {}),
         },

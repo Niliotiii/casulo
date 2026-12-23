@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { GeminiProvider } from '../../src/providers/gemini.js';
+import { GeminiProvider, zodToJsonSchema } from '../../src/providers/gemini.js';
 import { GeminiTtsProvider, wrapPcmAsWav } from '../../src/providers/tts.js';
 
 describe('GeminiProvider', () => {
@@ -83,6 +83,73 @@ describe('GeminiProvider', () => {
     expect(generateContent).toHaveBeenCalledTimes(2);
     expect(dossier.facts).toHaveLength(1);
     expect(dossier.facts[0]?.sourceUrl).toBe('https://ig.ft.com/iceland');
+  });
+
+  it('converts Zod schemas into JSON Schema and passes responseJsonSchema to Gemini', async () => {
+    const schema = z.object({
+      narrationText: z.string().min(1),
+      estimatedSeconds: z.number().positive(),
+      scenes: z
+        .array(
+          z.object({
+            index: z.number().int().positive(),
+            durationSec: z.number().positive(),
+            cameraMotion: z.enum(['zoom_in', 'pan_left']),
+            overlayEmphasis: z.string().optional(),
+          }),
+        )
+        .min(5)
+        .max(7),
+    });
+
+    const jsonSchema = zodToJsonSchema(schema);
+    expect(jsonSchema).toMatchObject({
+      type: 'object',
+      required: ['narrationText', 'estimatedSeconds', 'scenes'],
+      properties: {
+        narrationText: { type: 'string' },
+        estimatedSeconds: { type: 'number' },
+        scenes: {
+          type: 'array',
+          minItems: 5,
+          maxItems: 7,
+          items: {
+            type: 'object',
+            required: ['index', 'durationSec', 'cameraMotion'],
+            properties: {
+              index: { type: 'integer' },
+              durationSec: { type: 'number' },
+              cameraMotion: { type: 'string', enum: ['zoom_in', 'pan_left'] },
+              overlayEmphasis: { type: 'string' },
+            },
+          },
+        },
+      },
+    });
+
+    const generateContent = vi.fn().mockResolvedValue({
+      text: JSON.stringify({
+        narrationText: 'Teste',
+        estimatedSeconds: 30,
+        scenes: Array.from({ length: 5 }, (_, i) => ({
+          index: i + 1,
+          durationSec: 6,
+          cameraMotion: 'zoom_in',
+        })),
+      }),
+    });
+    const provider = new GeminiProvider('test-key', {
+      client: { models: { generateContent } } as never,
+    });
+    await provider.generateStructuredJson({ prompt: 'Gere roteiro', schema });
+    expect(generateContent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        config: expect.objectContaining({
+          responseMimeType: 'application/json',
+          responseJsonSchema: jsonSchema,
+        }),
+      }),
+    );
   });
 
   it('rejects researchWithSearch when Google Search grounding returns no valid http(s) chunks and backfills invalid fact URLs', async () => {

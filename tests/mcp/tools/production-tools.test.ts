@@ -1,0 +1,293 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { openDatabase } from '../../../src/db/schema.js';
+import { CasuloRepository } from '../../../src/db/repository.js';
+import { ArtifactStore } from '../../../src/storage/artifacts.js';
+import { generateNarration } from '../../../src/mcp/tools/generate-narration.js';
+import { generateSceneVisual } from '../../../src/mcp/tools/generate-scene.js';
+import { renderShort } from '../../../src/mcp/tools/render-short.js';
+import type { CaptionTrack, ScriptStoryboard } from '../../../src/types.js';
+
+const tmpDirs: string[] = [];
+
+function createTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tmpDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tmpDirs.length > 0) {
+    const dir = tmpDirs.pop();
+    if (dir) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe('MCP production tools (narration, scene visual, render)', () => {
+  it('generateSceneVisual writes scene-3.png without disturbing sibling scenes and animates via videoAnimator when animateAi is true', async () => {
+    const dir = createTempDir('casulo-scene-');
+    const repo = new CasuloRepository(openDatabase(':memory:'));
+    const store = new ArtifactStore(dir);
+    await store.ensureRunDir('run-scene-1');
+
+    const scene1Path = store.getScenePath('run-scene-1', 1, 'png');
+    const scene2Path = store.getScenePath('run-scene-1', 2, 'png');
+    fs.writeFileSync(scene1Path, Buffer.from('scene-1-orig'));
+    fs.writeFileSync(scene2Path, Buffer.from('scene-2-orig'));
+
+    const gemini = {
+      generateImage1k: vi.fn().mockResolvedValue(Buffer.from('png-scene-3')),
+    };
+
+    const imgResult = await generateSceneVisual(
+      { repo, store, gemini: gemini as never },
+      {
+        runId: 'run-scene-1',
+        sceneIndex: 3,
+        visualPrompt: 'Cidade futurista iluminada por neon sob chuva',
+        aspectRatio: '9:16',
+      },
+    );
+
+    const scene3PngPath = store.getScenePath('run-scene-1', 3, 'png');
+    expect(imgResult.sceneIndex).toBe(3);
+    expect(imgResult.assetType).toBe('image');
+    expect(imgResult.assetPath).toBe(scene3PngPath);
+    expect(fs.readFileSync(scene3PngPath, 'utf8')).toBe('png-scene-3');
+    expect(fs.readFileSync(scene1Path, 'utf8')).toBe('scene-1-orig');
+    expect(fs.readFileSync(scene2Path, 'utf8')).toBe('scene-2-orig');
+    expect(repo.getRun('run-scene-1')?.estimatedCostUsd).toBeCloseTo(0.039, 5);
+
+    // Requires configured videoAnimator when animateAi: true
+    await expect(
+      generateSceneVisual(
+        { repo, store, gemini: gemini as never },
+        {
+          runId: 'run-scene-1',
+          sceneIndex: 3,
+          visualPrompt: 'Cidade futurista',
+          aspectRatio: '9:16',
+          animateAi: true,
+        },
+      ),
+    ).rejects.toThrow(/FAL_API_KEY|videoAnimator/i);
+
+    const videoAnimator = {
+      name: 'fal-video',
+      animateImage: vi.fn().mockResolvedValue(Buffer.from('mp4-scene-3')),
+    };
+
+    const vidResult = await generateSceneVisual(
+      { repo, store, gemini: gemini as never, videoAnimator },
+      {
+        runId: 'run-scene-1',
+        sceneIndex: 3,
+        visualPrompt: 'Cidade futurista em movimento',
+        aspectRatio: '9:16',
+        animateAi: true,
+        durationSec: 5,
+      },
+    );
+
+    const scene3Mp4Path = store.getScenePath('run-scene-1', 3, 'mp4');
+    expect(vidResult.assetType).toBe('video');
+    expect(vidResult.assetPath).toBe(scene3Mp4Path);
+    expect(fs.readFileSync(scene3Mp4Path, 'utf8')).toBe('mp4-scene-3');
+    expect(videoAnimator.animateImage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        imagePath: scene3PngPath,
+        prompt: 'Cidade futurista em movimento',
+        durationSec: 5,
+      }),
+    );
+    expect(repo.getRun('run-scene-1')?.estimatedCostUsd).toBeCloseTo(0.039 * 2 + 0.15, 5);
+  });
+
+  it('generateNarration synthesizes WAV, persists captions.json, updates cost, and flags durationWarning outside 22-40s', async () => {
+    const dir = createTempDir('casulo-narr-');
+    const repo = new CasuloRepository(openDatabase(':memory:'));
+    const store = new ArtifactStore(dir);
+
+    const ttsShort = {
+      name: 'gemini-tts',
+      synthesize: vi.fn(async (input: { outputPath: string }) => {
+        fs.mkdirSync(path.dirname(input.outputPath), { recursive: true });
+        fs.writeFileSync(input.outputPath, Buffer.from('RIFFfakewav'));
+        return {
+          audioPath: input.outputPath,
+          durationSec: 18.5,
+          provider: 'gemini-tts',
+          voice: 'Kore',
+        };
+      }),
+    };
+
+    const shortResult = await generateNarration(
+      { repo, store, tts: ttsShort },
+      {
+        runId: 'run-narr-short',
+        narrationText: 'E se a internet caísse hoje por vinte e quatro horas?',
+      },
+    );
+
+    expect(repo.getRun('run-narr-short')).not.toBeNull();
+    expect(fs.existsSync(shortResult.audioPath)).toBe(true);
+    expect(shortResult.durationSec).toBe(18.5);
+    expect(shortResult.captionSource).toBe('fallback');
+    expect(shortResult.words.length).toBeGreaterThan(5);
+    expect(shortResult.durationWarning).toMatch(/22/);
+    expect(repo.getRun('run-narr-short')?.estimatedCostUsd).toBeCloseTo(0.01, 5);
+
+    const savedCaptions = await store.readJson<CaptionTrack>('run-narr-short', 'captions.json');
+    expect(savedCaptions.durationSec).toBe(18.5);
+    expect(savedCaptions.words).toHaveLength(shortResult.words.length);
+
+    const ttsNormal = {
+      name: 'gemini-tts',
+      synthesize: vi.fn(async (input: { outputPath: string }) => {
+        fs.mkdirSync(path.dirname(input.outputPath), { recursive: true });
+        fs.writeFileSync(input.outputPath, Buffer.from('RIFFfakewav'));
+        return {
+          audioPath: input.outputPath,
+          durationSec: 30,
+          provider: 'gemini-tts',
+          voice: 'Aoede',
+        };
+      }),
+    };
+
+    const normalResult = await generateNarration(
+      { repo, store, tts: ttsNormal },
+      {
+        runId: 'run-narr-ok',
+        narrationText: 'Imagine um mundo sem satélites GPS funcionando em órbita.',
+        voice: 'Aoede',
+      },
+    );
+
+    expect(normalResult.durationSec).toBe(30);
+    expect(normalResult.durationWarning).toBeUndefined();
+
+    const ttsLong = {
+      name: 'gemini-tts',
+      synthesize: vi.fn(async (input: { outputPath: string }) => {
+        fs.mkdirSync(path.dirname(input.outputPath), { recursive: true });
+        fs.writeFileSync(input.outputPath, Buffer.from('RIFFfakewav'));
+        return {
+          audioPath: input.outputPath,
+          durationSec: 43.2,
+          provider: 'gemini-tts',
+          voice: 'Kore',
+        };
+      }),
+    };
+
+    const longResult = await generateNarration(
+      { repo, store, tts: ttsLong },
+      {
+        runId: 'run-narr-long',
+        narrationText: 'Um roteiro muito longo que ultrapassa quarenta segundos facilmente.',
+      },
+    );
+
+    expect(longResult.durationSec).toBe(43.2);
+    expect(longResult.durationWarning).toMatch(/40/);
+  });
+
+  it('renderShort resolves mixed mp4/png scenes, selects/excludes music tracks, writes captions.ass, and renders output-vN.mp4', async () => {
+    const dir = createTempDir('casulo-render-');
+    const musicDir = path.join(dir, 'music');
+    fs.mkdirSync(musicDir, { recursive: true });
+    fs.writeFileSync(path.join(musicDir, 'track-a.mp3'), Buffer.from('mp3-a'));
+    fs.writeFileSync(path.join(musicDir, 'track-b.mp3'), Buffer.from('mp3-b'));
+    fs.writeFileSync(
+      path.join(musicDir, 'catalog.json'),
+      JSON.stringify({
+        version: 1,
+        tracks: [
+          { id: 'sci-1', mood: 'science', file: 'track-a.mp3', title: 'Sci One' },
+          { id: 'sci-2', mood: 'science', file: 'track-b.mp3', title: 'Sci Two' },
+        ],
+      }),
+    );
+
+    const repo = new CasuloRepository(openDatabase(':memory:'));
+    const store = new ArtifactStore(dir);
+    repo.createRun({
+      id: 'run-render-1',
+      slotKey: '2026-12-23#1',
+      replacementCount: 0,
+      category: 'ciencia',
+      version: 2,
+    });
+    await store.ensureRunDir('run-render-1');
+
+    const narrationPath = path.join(store.getRunDir('run-render-1'), 'narration.wav');
+    fs.writeFileSync(narrationPath, Buffer.from('wav'));
+
+    const script: ScriptStoryboard = {
+      narrationText: 'Texto teste para legenda sincronizada.',
+      estimatedSeconds: 28,
+      musicMood: 'science',
+      scenes: [
+        { index: 1, durationSec: 14, visualPrompt: 'Cena 1', cameraMotion: 'zoom_in' },
+        { index: 2, durationSec: 14, visualPrompt: 'Cena 2', cameraMotion: 'pan_left' },
+      ],
+    };
+    await store.writeJson('run-render-1', 'script.json', script);
+
+    const captions: CaptionTrack = {
+      audioPath: narrationPath,
+      durationSec: 28,
+      words: [
+        { word: 'Texto', startSec: 0, endSec: 0.4 },
+        { word: 'teste', startSec: 0.4, endSec: 0.8 },
+      ],
+      source: 'fallback',
+    };
+    await store.writeJson('run-render-1', 'captions.json', captions);
+
+    fs.writeFileSync(store.getScenePath('run-render-1', 1, 'png'), Buffer.from('png-1'));
+    fs.writeFileSync(store.getScenePath('run-render-1', 1, 'mp4'), Buffer.from('mp4-1'));
+    fs.writeFileSync(store.getScenePath('run-render-1', 2, 'png'), Buffer.from('png-2'));
+
+    const renderVideo = vi.fn(async (input: { outputPath: string }) => {
+      fs.writeFileSync(input.outputPath, Buffer.from('rendered-mp4'));
+      return {
+        videoPath: input.outputPath,
+        durationSec: 28,
+        sizeBytes: 12,
+      };
+    });
+
+    const rendered = await renderShort(
+      { repo, store, musicDir, renderVideo },
+      { runId: 'run-render-1', excludeTrackId: 'sci-1' },
+    );
+
+    expect(rendered.musicTrackUsed).toBe('sci-2');
+    expect(rendered.videoPath).toBe(store.getOutputVideoPath('run-render-1', 2));
+    expect(rendered.sizeBytes).toBe(12);
+    expect(fs.existsSync(path.join(store.getRunDir('run-render-1'), 'captions.ass'))).toBe(true);
+
+    const callArg = renderVideo.mock.calls[0]?.[0];
+    expect(callArg.scenes).toEqual([
+      expect.objectContaining({ assetType: 'video', assetPath: store.getScenePath('run-render-1', 1, 'mp4') }),
+      expect.objectContaining({ assetType: 'image', assetPath: store.getScenePath('run-render-1', 2, 'png') }),
+    ]);
+    expect(callArg.musicPath).toBe(path.join(musicDir, 'track-b.mp3'));
+
+    // Force image-only overrides animated .mp4 clip
+    await renderShort(
+      { repo, store, musicDir, renderVideo },
+      { runId: 'run-render-1', musicTrackId: 'sci-1', useAnimatedClips: false },
+    );
+    const secondCall = renderVideo.mock.calls[1]?.[0];
+    expect(secondCall.scenes[0].assetType).toBe('image');
+    expect(secondCall.musicPath).toBe(path.join(musicDir, 'track-a.mp3'));
+  });
+});

@@ -29,7 +29,7 @@ describe('retry & config utilities', () => {
       TELEGRAM_OWNER_CHAT_ID: '123456',
     });
     expect(cfg.timezone).toBe('America/Sao_Paulo');
-    expect(cfg.cronSchedules).toEqual(['0 9 * * *', '0 14 * * *', '0 19 * * *']);
+    expect(cfg.cronSchedules).toEqual(['0 9 * * *', '0 19 * * *']);
     expect(cfg.maxPendingApprovals).toBe(6);
     expect(cfg.maxAutoReplacementsPerSlot).toBe(2);
     expect(cfg.retentionDays).toBe(7);

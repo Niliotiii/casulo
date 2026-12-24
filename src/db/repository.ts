@@ -27,6 +27,7 @@ const STAGE_LABELS: Record<CostStage, string> = {
   roteiro: 'Roteiro',
   narracao: 'Narração & Legendas',
   imagens: 'Imagens (Cenas)',
+  recorte_25d: 'Recorte 2.5D (Paralaxe)',
   animacao_ia: 'Animação IA (Vídeo)',
   revisao: 'Revisão / Ajuste',
   publicacao: 'Publicação (Metadados)',
@@ -39,6 +40,7 @@ const TOOL_LABELS: Record<CostTool, string> = {
   gemini_image: 'Gemini Imagem',
   gemini_tts: 'Gemini TTS',
   groq_whisper: 'Groq Whisper',
+  fal_cutout: 'fal.ai BiRefNet 2.5D',
   fal_video: 'fal.ai Vídeo IA',
   legacy: 'Legado',
 };

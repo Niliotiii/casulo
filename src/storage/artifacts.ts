@@ -47,6 +47,10 @@ export class ArtifactStore {
     return path.join(this.getRunDir(runId), 'scenes', `scene-${sceneIndex}.${ext}`);
   }
 
+  getSceneForegroundPath(runId: string, sceneIndex: number): string {
+    return path.join(this.getRunDir(runId), 'scenes', `scene-${sceneIndex}-fg.png`);
+  }
+
   getOutputVideoPath(runId: string, version: number): string {
     return path.join(this.getRunDir(runId), `output-v${version}.mp4`);
   }
@@ -70,7 +74,7 @@ export class ArtifactStore {
     }
     const valid = new Set(validSceneIndices);
     for (const entry of entries) {
-      const match = /^scene-(\d+)\.(png|mp4)$/i.exec(entry);
+      const match = /^scene-(\d+)(?:-fg)?\.(png|mp4)$/i.exec(entry);
       if (!match) {
         continue;
       }

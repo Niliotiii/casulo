@@ -47,6 +47,11 @@ function createConfig(dataDir: string, overrides: Partial<AppConfig> = {}): AppC
     defaultLlmModel: 'gemini-2.5-flash',
     defaultTtsModel: 'gemini-2.5-flash-preview-tts',
     defaultTtsVoice: 'Kore',
+    ttsTempo: 1.06,
+    hybridAiVideoEnabled: true,
+    maxHybridAiScenes: 1,
+    enable25dParallax: true,
+    deferAiVideoToApproval: true,
     ...overrides,
   };
 }
@@ -190,6 +195,7 @@ async function setupHarness(configOverrides: Partial<AppConfig> = {}) {
   const orchestrator = {
     startManualRun: vi.fn<(category?: RunRecord['category']) => Promise<RunRecord>>(),
     approveAndPublishRun: vi.fn<(runId: string) => Promise<RunRecord>>(),
+    animateHookAndResubmit: vi.fn<(runId: string) => Promise<RunRecord>>(),
     reviseRun: vi.fn<(runId: string, feedbackText: string) => Promise<RunRecord>>(),
     discardRun: vi.fn(),
     retryFailedRun: vi.fn<(runId: string) => Promise<RunRecord>>(),
@@ -720,5 +726,73 @@ describe('Telegram bot, webhook security, and HTTP entrypoint', () => {
     await h.controller.bot.handleUpdate(callbackUpdate(70, OWNER_CHAT_ID, 'retry:run_dup'));
     const afterCount = h.apiCalls.filter((c) => c.method === 'sendMessage').length;
     expect(afterCount).toBe(beforeCount);
+  });
+
+  it('shows 2-stage approval buttons in Stage 1 (2.5D), invokes animateHookAndResubmit on click, and switches to Stage 2 buttons once animated', async () => {
+    const h = await setupHarness({ falApiKey: 'fal-live-key' });
+    cleanups.push(async () => {
+      h.db.close();
+      await fs.rm(h.tmpDir, { recursive: true, force: true });
+    });
+
+    h.repo.createRun({
+      id: 'run_2stage',
+      slotKey: 's_2stage',
+      status: 'AWAITING_APPROVAL',
+      category: 'tecnologia',
+      topic: 'E se o GPS parasse?',
+      hookFormula: 'E se...',
+      version: 1,
+      estimatedCostUsd: 0.27,
+    });
+    await h.store.ensureRunDir('run_2stage');
+    await fs.writeFile(h.store.getOutputVideoPath('run_2stage', 1), Buffer.from('mp4-v1'));
+    await fs.writeFile(h.store.getScenePath('run_2stage', 1, 'png'), Buffer.from('png-1'));
+    await fs.writeFile(h.store.getSceneForegroundPath('run_2stage', 1), Buffer.from('fg-1'));
+    await h.store.writeJson('run_2stage', 'script.json', {
+      narrationText: 'Teste dois estágios.',
+      estimatedSeconds: 30,
+      musicMood: 'science',
+      scenes: [{ index: 1, durationSec: 4.5, visualPrompt: 'S1', cameraMotion: 'zoom_in' }],
+    });
+
+    // Stage 1 preview: should include "✨ Animar gancho IA" button and 2.5D parallax label
+    await h.controller.sendApprovalPreview('run_2stage');
+    const stage1Msg = h.apiCalls.filter((c) => c.method === 'sendMessage').at(-1);
+    const stage1Text = String(stage1Msg?.payload.text ?? '');
+    expect(stage1Text).toContain('Animação 2.5D');
+    const stage1Buttons = (
+      stage1Msg?.payload.reply_markup as { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }
+    ).inline_keyboard.flat();
+    expect(stage1Buttons.some((b) => b.callback_data === 'animate_hook:run_2stage')).toBe(true);
+    expect(stage1Buttons.some((b) => b.text.includes('Animar gancho IA'))).toBe(true);
+
+    // Clicking animate_hook invokes orchestrator.animateHookAndResubmit
+    h.orchestrator.animateHookAndResubmit.mockResolvedValueOnce({
+      id: 'run_2stage',
+      slotKey: 's_2stage',
+      replacementCount: 0,
+      status: 'AWAITING_APPROVAL',
+      category: 'tecnologia',
+      version: 2,
+      estimatedCostUsd: 0.41,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    await h.controller.bot.handleUpdate(callbackUpdate(80, OWNER_CHAT_ID, 'animate_hook:run_2stage'));
+    expect(h.orchestrator.animateHookAndResubmit).toHaveBeenCalledWith('run_2stage');
+
+    // Stage 2 preview (after scene-1.mp4 exists): should hide animate_hook button
+    await fs.writeFile(h.store.getScenePath('run_2stage', 1, 'mp4'), Buffer.from('mp4-scene-1'));
+    await fs.writeFile(h.store.getOutputVideoPath('run_2stage', 2), Buffer.from('mp4-v2'));
+    h.repo.updateRun('run_2stage', { version: 2 });
+
+    await h.controller.sendApprovalPreview('run_2stage');
+    const stage2Msg = h.apiCalls.filter((c) => c.method === 'sendMessage').at(-1);
+    const stage2Buttons = (
+      stage2Msg?.payload.reply_markup as { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }
+    ).inline_keyboard.flat();
+    expect(stage2Buttons.some((b) => b.callback_data === 'animate_hook:run_2stage')).toBe(false);
+    expect(stage2Buttons.some((b) => b.callback_data === 'approve:run_2stage')).toBe(true);
   });
 });

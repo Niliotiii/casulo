@@ -7,9 +7,12 @@ import type { PipelineOrchestrator } from '../orchestrator/pipeline.js';
 import type { PipelineScheduler } from '../orchestrator/scheduler.js';
 import type { ArtifactStore } from '../storage/artifacts.js';
 import {
+  convertUsdToBrl,
   estimateFalVideoCostUsd,
+  formatBrl,
   formatUsdAndBrl,
   getActivePricingSnapshot,
+  resolveFalBilledDurationSec,
 } from '../utils/cost.js';
 import { isHttpUrl } from '../utils/url.js';
 import {
@@ -31,7 +34,8 @@ export interface TelegramBotDeps {
   orchestrator: Pick<
     PipelineOrchestrator,
     'startManualRun' | 'approveAndPublishRun' | 'reviseRun' | 'discardRun' | 'retryFailedRun'
-  >;
+  > &
+    Partial<Pick<PipelineOrchestrator, 'animateHookAndResubmit'>>;
   scheduler: Pick<PipelineScheduler, 'pause' | 'resume' | 'isPaused'>;
   bot?: Bot;
 }
@@ -327,6 +331,8 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
       `Retenção de artefatos: ${config.retentionDays} dias`,
       `Modo Telegram: ${config.telegramMode}`,
       `Groq Whisper: ${config.groqApiKey ? 'ativo' : 'fallback proporcional'}`,
+      `Paralaxe 2.5D: ${config.enable25dParallax && config.falApiKey ? 'ativo (BiRefNet v2 + FFmpeg 2.5D)' : 'somente FFmpeg 2.5D'}`,
+      `Aprovação em 2 estágios: ${config.deferAiVideoToApproval ? 'ativo (preview 2.5D → botão IA)' : 'desativado (anima na v1)'}`,
       `fal.ai (vídeo IA): ${config.falApiKey ? `${config.falVideoModel} (${clipRes}, ${clipDur}s, máx ${config.maxHybridAiScenes} cena/vídeo, ~${formatUsdAndBrl(falClipCost)}/cena)` : 'não configurado'}`,
       `Câmbio USD/BRL: R$ ${snap.usdToBrl.toFixed(4).replace('.', ',')} (${snap.fxSource}, atualizado ${snap.updatedAt.slice(0, 10)})`,
     ];
@@ -389,6 +395,38 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
         }
         const message = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ Falha ao publicar #${runId}: ${truncateText(message, 600)}`);
+      }
+      return;
+    }
+
+    if (action === 'animate_hook') {
+      if (pendingRevisionRunId === runId) {
+        pendingRevisionRunId = null;
+      }
+      if (!orchestrator.animateHookAndResubmit) {
+        await ctx.answerCallbackQuery({ text: 'Ação indisponível nesta instância.' });
+        return;
+      }
+      const existingRun = repo.getRun(runId);
+      if (existingRun && existingRun.status !== 'AWAITING_APPROVAL') {
+        await ctx.answerCallbackQuery({ text: `Execução #${runId} não está aguardando aprovação.` });
+        return;
+      }
+      await ctx.answerCallbackQuery({ text: 'Animando gancho com IA...' });
+      await ctx.reply(`✨ Animando o gancho de #${runId} com vídeo IA. A nova prévia chegará em instantes...`);
+      try {
+        const updated = await orchestrator.animateHookAndResubmit(runId);
+        if (updated.status !== 'AWAITING_APPROVAL') {
+          await ctx.reply(
+            `✨ Gancho de #${runId} animado (v${updated.version} — status: ${updated.status}).`,
+          );
+        }
+      } catch (err) {
+        if (wasOwnerNotified(err)) {
+          return;
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        await ctx.reply(`❌ Falha ao animar gancho de #${runId}: ${truncateText(message, 600)}`);
       }
       return;
     }
@@ -532,14 +570,17 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
     const aiClipCount = (script?.scenes ?? []).filter((scene) =>
       store.exists(store.getScenePath(runId, scene.index, 'mp4')),
     ).length;
+    const fgCutoutCount = (script?.scenes ?? []).filter(
+      (scene) =>
+        !store.exists(store.getScenePath(runId, scene.index, 'mp4')) &&
+        store.exists(store.getSceneForegroundPath(runId, scene.index)),
+    ).length;
     const videoLabel =
       aiClipCount > 0
-        ? `${run.overridesJson?.videoModel ?? config.falVideoModel} (${aiClipCount} cena${aiClipCount > 1 ? 's' : ''} IA)`
-        : run.overridesJson?.animateAi
-          ? (run.overridesJson?.videoModel ?? config.falVideoModel)
-          : config.hybridAiVideoEnabled && !config.falApiKey
-            ? 'Ken Burns + SFX (adicione FAL_API_KEY p/ híbrido IA)'
-            : 'Ken Burns + SFX';
+        ? `${run.overridesJson?.videoModel ?? config.falVideoModel} (${aiClipCount} cena${aiClipCount > 1 ? 's' : ''} IA${fgCutoutCount > 0 ? ` + ${fgCutoutCount} paralaxe 2.5D` : ' + 2.5D'})`
+        : fgCutoutCount > 0
+          ? `Animação 2.5D (${fgCutoutCount} cena${fgCutoutCount > 1 ? 's' : ''} paralaxe + SFX)`
+          : 'Animação 2.5D (FFmpeg + SFX)';
 
     const videoCaption = truncateText(`#${run.id} • ${run.category} • ${topic}`, TELEGRAM_CAPTION_LIMIT);
     const videoMsg = await bot.api.sendVideo(config.telegramOwnerChatId, new InputFile(videoPath), {
@@ -567,11 +608,36 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
       estimatedCostUsd: run.estimatedCostUsd,
     });
 
-    const keyboard = new InlineKeyboard()
-      .text('✅ Aprovar e Publicar', `approve:${run.id}`)
-      .row()
-      .text('✏️ Reprovar / Ajustar', `revise:${run.id}`)
-      .text('🗑️ Descartar', `discard:${run.id}`);
+    const canAnimateHookStage1 =
+      aiClipCount === 0 && Boolean(config.falApiKey) && Boolean(orchestrator.animateHookAndResubmit);
+    const keyboard = new InlineKeyboard();
+    if (canAnimateHookStage1) {
+      const hookModel = run.overridesJson?.videoModel ?? config.falVideoModel;
+      const hookDur = resolveFalBilledDurationSec(
+        hookModel,
+        config.falVideoDurationSec ?? 3.5,
+        config.falVideoDurationSec ?? 3.5,
+      );
+      const hookRes = config.falVideoResolution ?? '768P';
+      const maxHooks = Math.max(1, config.maxHybridAiScenes ?? 1);
+      const markedCount = (script?.scenes ?? []).filter((scene) => scene.animateWithAi).length;
+      const hookCount = Math.min(maxHooks, Math.max(1, markedCount));
+      const hookCostUsd = estimateFalVideoCostUsd(hookModel, hookDur, hookRes) * hookCount;
+      const hookBrl = formatBrl(convertUsdToBrl(hookCostUsd));
+      keyboard
+        .text('✅ Publicar (2.5D)', `approve:${run.id}`)
+        .row()
+        .text(`✨ Animar gancho IA (+${hookBrl})`, `animate_hook:${run.id}`)
+        .row()
+        .text('✏️ Reprovar / Ajustar', `revise:${run.id}`)
+        .text('🗑️ Descartar', `discard:${run.id}`);
+    } else {
+      keyboard
+        .text('✅ Aprovar e Publicar', `approve:${run.id}`)
+        .row()
+        .text('✏️ Reprovar / Ajustar', `revise:${run.id}`)
+        .text('🗑️ Descartar', `discard:${run.id}`);
+    }
 
     const summaryMsg = await bot.api.sendMessage(config.telegramOwnerChatId, summaryHtml, {
       parse_mode: 'HTML',

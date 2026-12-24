@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-const DEFAULT_CRON_SCHEDULES = ['0 9 * * *', '0 14 * * *', '0 19 * * *'];
+const DEFAULT_CRON_SCHEDULES = ['0 9 * * *', '0 19 * * *'];
 
 function emptyToUndefined(value: unknown): unknown {
   if (typeof value === 'string' && value.trim() === '') {
@@ -104,6 +104,8 @@ const envSchema = z.object({
     emptyToUndefined,
     z.coerce.number().int().nonnegative().max(10).default(1),
   ),
+  ENABLE_25D_PARALLAX: parseBooleanEnv(true),
+  DEFER_AI_VIDEO_TO_APPROVAL: parseBooleanEnv(true),
 });
 
 export interface AppConfig {
@@ -138,6 +140,8 @@ export interface AppConfig {
   ttsTempo: number;
   hybridAiVideoEnabled: boolean;
   maxHybridAiScenes: number;
+  enable25dParallax: boolean;
+  deferAiVideoToApproval: boolean;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -174,5 +178,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ttsTempo: parsed.TTS_TEMPO,
     hybridAiVideoEnabled: parsed.HYBRID_AI_VIDEO_ENABLED,
     maxHybridAiScenes: parsed.MAX_HYBRID_AI_SCENES,
+    enable25dParallax: parsed.ENABLE_25D_PARALLAX,
+    deferAiVideoToApproval: parsed.DEFER_AI_VIDEO_TO_APPROVAL,
   };
 }

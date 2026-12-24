@@ -16,6 +16,7 @@ import {
 } from './mcp/server.js';
 import { PipelineOrchestrator } from './orchestrator/pipeline.js';
 import { PipelineScheduler } from './orchestrator/scheduler.js';
+import { FalCutoutProvider } from './providers/fal-cutout.js';
 import { FalVideoAnimator } from './providers/fal-video.js';
 import { GeminiProvider } from './providers/gemini.js';
 import { GeminiTtsProvider } from './providers/tts.js';
@@ -150,6 +151,8 @@ async function bootstrap(): Promise<void> {
         defaultDurationSec: config.falVideoDurationSec,
       })
     : null;
+  const cutoutProvider =
+    config.falApiKey && config.enable25dParallax ? new FalCutoutProvider(config.falApiKey) : null;
 
   // Late-bound reference breaks the circular dependency between MCP tools / orchestrator and TelegramController.
   const telegramRef: { current?: TelegramController } = {};
@@ -163,6 +166,8 @@ async function bootstrap(): Promise<void> {
     musicDir: config.musicDir,
     groqApiKey: config.groqApiKey,
     videoAnimator,
+    cutoutProvider,
+    enable25dParallax: config.enable25dParallax,
     llmModel: config.defaultLlmModel,
     notifyOwner: async (runId) => {
       if (!telegramRef.current) {

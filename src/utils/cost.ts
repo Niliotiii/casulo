@@ -6,6 +6,7 @@ export const COST_TABLE_USD = {
   nano_banana_hd: 0.078,
   gemini_tts: 0.01,
   groq_whisper: 0,
+  fal_cutout_25d: 0.0015,
   fal_video_clip: 0.15,
 } as const;
 

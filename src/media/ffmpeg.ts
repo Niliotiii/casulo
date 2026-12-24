@@ -55,8 +55,12 @@ const OUTPUT_WIDTH = 1080;
 const OUTPUT_HEIGHT = 1920;
 const ZOOMPAN_WIDTH = 1620;
 const ZOOMPAN_HEIGHT = 2880;
+const PARALLAX_FG_WIDTH = 1210; // ~1.12x output width for safe 2.5D travel margin
+const PARALLAX_FG_HEIGHT = 2150; // ~1.12x output height
 const FPS = 30;
-const MAX_TRANSITION_SEC = 0.12;
+const MAX_TRANSITION_SEC = 0.18;
+const LONG_SCENE_CUT_IN_MIN_SEC = 4.2;
+const DYNAMIC_TRANSITIONS = ['slideleft', 'smoothup', 'smoothleft', 'wipeleft', 'fade'] as const;
 const MUSIC_VOLUME_DB = -18;
 const PROCEDURAL_BED_VOLUME_DB = -23;
 const SFX_WHOOSH_VOLUME_DB = -17;
@@ -68,6 +72,7 @@ export interface RenderSceneInput {
   cameraMotion: CameraMotion;
   weight: number;
   sourceDurationSec?: number;
+  foregroundPath?: string | null;
 }
 
 export interface RenderShortInput {
@@ -115,9 +120,64 @@ export async function probeMediaDuration(filePath: string): Promise<number> {
   return duration;
 }
 
-function buildZoompanFilter(motion: CameraMotion, durationSec: number): string {
+function buildZoompanFilter(
+  motion: CameraMotion,
+  durationSec: number,
+  opts: { isParallaxBg?: boolean } = {},
+): string {
   const frames = Math.max(1, Math.ceil(durationSec * FPS));
   const denom = Math.max(1, frames - 1);
+  // Cubic ease-out without commas (safe across FFmpeg 5.1 and 8.x): 1 - (1 - p)^3
+  const easeOut = `(1-(1-on/${denom})*(1-on/${denom})*(1-on/${denom}))`;
+
+  if (opts.isParallaxBg) {
+    // Background layer moves gently & opposite to foreground to amplify 2.5D depth separation
+    let zExpr: string;
+    let xExpr: string;
+    let yExpr: string;
+    switch (motion) {
+      case 'zoom_in':
+        zExpr = `1.04+0.07*${easeOut}`;
+        xExpr = `(iw-iw/zoom)*(0.5+0.12*${easeOut})`;
+        yExpr = 'ih/2-(ih/zoom/2)';
+        break;
+      case 'zoom_out':
+        zExpr = `1.12-0.07*${easeOut}`;
+        xExpr = `(iw-iw/zoom)*(0.5-0.12*${easeOut})`;
+        yExpr = 'ih/2-(ih/zoom/2)';
+        break;
+      case 'pan_left':
+        zExpr = '1.12';
+        xExpr = `(iw-iw/zoom)*(0.35+0.30*${easeOut})`;
+        yExpr = 'ih/2-(ih/zoom/2)';
+        break;
+      case 'pan_right':
+        zExpr = '1.12';
+        xExpr = `(iw-iw/zoom)*(0.65-0.30*${easeOut})`;
+        yExpr = 'ih/2-(ih/zoom/2)';
+        break;
+      case 'diagonal_drift':
+        zExpr = `1.06+0.06*${easeOut}`;
+        xExpr = `(iw-iw/zoom)*(0.60-0.25*${easeOut})`;
+        yExpr = `(ih-ih/zoom)*(0.60-0.25*${easeOut})`;
+        break;
+    }
+
+    return (
+      `scale=${ZOOMPAN_WIDTH}:${ZOOMPAN_HEIGHT}:force_original_aspect_ratio=increase,` +
+      `crop=${ZOOMPAN_WIDTH}:${ZOOMPAN_HEIGHT},` +
+      `gblur=sigma=8,eq=brightness=-0.04:saturation=0.92,` +
+      `zoompan=z='${zExpr}':x='${xExpr}':y='${yExpr}':d=${frames}:s=${OUTPUT_WIDTH}x${OUTPUT_HEIGHT}:fps=${FPS}`
+    );
+  }
+
+  // Single-layer 2.5D motion: cubic ease-out + entrance micro-punch + rhythmic cut-in on long scenes
+  const entrancePunch = `0.04*exp(-on/4.5)`;
+  const cutFrame = Math.round(frames * 0.55);
+  const rhythmicCutIn =
+    durationSec >= LONG_SCENE_CUT_IN_MIN_SEC
+      ? `+0.12/(1+exp(-(on-${cutFrame})*1.8))`
+      : '';
 
   let zExpr: string;
   let xExpr: string;
@@ -125,29 +185,29 @@ function buildZoompanFilter(motion: CameraMotion, durationSec: number): string {
 
   switch (motion) {
     case 'zoom_in':
-      zExpr = `1+0.18*(on/${denom})`;
+      zExpr = `1.01+0.16*${easeOut}+${entrancePunch}${rhythmicCutIn}`;
       xExpr = 'iw/2-(iw/zoom/2)';
       yExpr = 'ih/2-(ih/zoom/2)';
       break;
     case 'zoom_out':
-      zExpr = `1.18-0.18*(on/${denom})`;
+      zExpr = `1.20-0.16*${easeOut}+${entrancePunch}${rhythmicCutIn}`;
       xExpr = 'iw/2-(iw/zoom/2)';
       yExpr = 'ih/2-(ih/zoom/2)';
       break;
     case 'pan_left':
-      zExpr = '1.16';
-      xExpr = `(iw-iw/zoom)*(1-on/${denom})`;
+      zExpr = `1.16+${entrancePunch}${rhythmicCutIn}`;
+      xExpr = `(iw-iw/zoom)*(1-${easeOut})`;
       yExpr = 'ih/2-(ih/zoom/2)';
       break;
     case 'pan_right':
-      zExpr = '1.16';
-      xExpr = `(iw-iw/zoom)*(on/${denom})`;
+      zExpr = `1.16+${entrancePunch}${rhythmicCutIn}`;
+      xExpr = `(iw-iw/zoom)*${easeOut}`;
       yExpr = 'ih/2-(ih/zoom/2)';
       break;
     case 'diagonal_drift':
-      zExpr = `1+0.15*(on/${denom})`;
-      xExpr = `(iw-iw/zoom)*(on/${denom})`;
-      yExpr = `(ih-ih/zoom)*(on/${denom})`;
+      zExpr = `1.03+0.14*${easeOut}+${entrancePunch}${rhythmicCutIn}`;
+      xExpr = `(iw-iw/zoom)*${easeOut}`;
+      yExpr = `(ih-ih/zoom)*${easeOut}`;
       break;
   }
 
@@ -156,6 +216,45 @@ function buildZoompanFilter(motion: CameraMotion, durationSec: number): string {
     `crop=${ZOOMPAN_WIDTH}:${ZOOMPAN_HEIGHT},` +
     `zoompan=z='${zExpr}':x='${xExpr}':y='${yExpr}':d=${frames}:s=${OUTPUT_WIDTH}x${OUTPUT_HEIGHT}:fps=${FPS}`
   );
+}
+
+function buildParallaxOverlayExpr(
+  motion: CameraMotion,
+  clipDur: number,
+): { xExpr: string; yExpr: string } {
+  const safeDur = Math.max(0.25, clipDur).toFixed(4);
+  // Ease-out quadratic in seconds: 1 - (1 - t/D)^2 (clamped visually by trim=duration)
+  const ease = `(1-(1-t/${safeDur})*(1-t/${safeDur}))`;
+  // Smooth pop-in rise over first ~0.35s + subtle cartoon breathing
+  const popInAndBreath = `42*exp(-t*9)+7*sin(2*PI*t/3.0)`;
+
+  switch (motion) {
+    case 'zoom_in':
+      return {
+        xExpr: `(W-w)/2-24*${ease}`,
+        yExpr: `(H-h)/2+${popInAndBreath}-14*${ease}`,
+      };
+    case 'zoom_out':
+      return {
+        xExpr: `(W-w)/2+24*${ease}`,
+        yExpr: `(H-h)/2+${popInAndBreath}+12*${ease}`,
+      };
+    case 'pan_left':
+      return {
+        xExpr: `(W-w)/2+34-68*${ease}`,
+        yExpr: `(H-h)/2+${popInAndBreath}`,
+      };
+    case 'pan_right':
+      return {
+        xExpr: `(W-w)/2-34+68*${ease}`,
+        yExpr: `(H-h)/2+${popInAndBreath}`,
+      };
+    case 'diagonal_drift':
+      return {
+        xExpr: `(W-w)/2-26+52*${ease}`,
+        yExpr: `(H-h)/2+${popInAndBreath}+18-36*${ease}`,
+      };
+  }
 }
 
 function allocateSceneDurations(
@@ -222,34 +321,59 @@ export function buildRenderFfmpegArgs(input: RenderShortInput, totalDurationSec:
 
   const args: string[] = ['-y', '-nostdin'];
 
-  for (const scene of input.scenes) {
-    args.push('-i', scene.assetPath);
-  }
-
-  const narrationIdx = input.scenes.length;
-  args.push('-i', input.narrationPath);
-
-  const hasMusic = Boolean(input.musicPath);
-  const musicIdx = input.scenes.length + 1;
-  if (hasMusic && input.musicPath) {
-    args.push('-stream_loop', '-1', '-i', input.musicPath);
-  }
-
   const { baseDurations, clipDurations, transitionSec } = allocateSceneDurations(
     input.scenes,
     totalDurationSec,
   );
 
+  // Track FFmpeg input indices dynamically because parallax scenes add an RGBA foreground input
+  const sceneInputIndices: Array<{ mainIdx: number; fgIdx: number | null }> = [];
+  let nextInputIdx = 0;
+
+  for (let i = 0; i < input.scenes.length; i += 1) {
+    const scene = input.scenes[i]!;
+    const mainIdx = nextInputIdx++;
+    args.push('-i', scene.assetPath);
+
+    let fgIdx: number | null = null;
+    if (scene.assetType === 'image' && scene.foregroundPath) {
+      fgIdx = nextInputIdx++;
+      args.push('-i', scene.foregroundPath);
+    }
+    sceneInputIndices.push({ mainIdx, fgIdx });
+  }
+
+  const narrationIdx = nextInputIdx++;
+  args.push('-i', input.narrationPath);
+
+  const hasMusic = Boolean(input.musicPath);
+  const musicIdx = hasMusic ? nextInputIdx++ : -1;
+  if (hasMusic && input.musicPath) {
+    args.push('-stream_loop', '-1', '-i', input.musicPath);
+  }
+
   const filterParts: string[] = [];
 
   for (let i = 0; i < input.scenes.length; i += 1) {
     const scene = input.scenes[i]!;
+    const { mainIdx, fgIdx } = sceneInputIndices[i]!;
     const clipDur = clipDurations[i]!;
     const trimTail = `setsar=1,fps=${FPS},settb=AVTB,format=yuv420p,trim=duration=${clipDur.toFixed(4)},setpts=PTS-STARTPTS`;
 
-    if (scene.assetType === 'image') {
+    if (scene.assetType === 'image' && fgIdx !== null) {
+      const { xExpr, yExpr } = buildParallaxOverlayExpr(scene.cameraMotion, clipDur);
       filterParts.push(
-        `[${i}:v]${buildZoompanFilter(scene.cameraMotion, clipDur)},${trimTail}[v${i}]`,
+        `[${mainIdx}:v]${buildZoompanFilter(scene.cameraMotion, clipDur, { isParallaxBg: true })},setsar=1,fps=${FPS},settb=AVTB,format=rgba,trim=duration=${clipDur.toFixed(4)},setpts=PTS-STARTPTS[bg${i}]`,
+      );
+      filterParts.push(
+        `[${fgIdx}:v]format=rgba,scale=${PARALLAX_FG_WIDTH}:${PARALLAX_FG_HEIGHT}:force_original_aspect_ratio=increase:flags=lanczos,crop=${PARALLAX_FG_WIDTH}:${PARALLAX_FG_HEIGHT},setsar=1,loop=loop=-1:size=1:start=0,fps=${FPS},settb=AVTB,trim=duration=${clipDur.toFixed(4)},setpts=PTS-STARTPTS[fg${i}]`,
+      );
+      filterParts.push(
+        `[bg${i}][fg${i}]overlay=x='${xExpr}':y='${yExpr}':format=auto:shortest=1,${trimTail}[v${i}]`,
+      );
+    } else if (scene.assetType === 'image') {
+      filterParts.push(
+        `[${mainIdx}:v]${buildZoompanFilter(scene.cameraMotion, clipDur)},${trimTail}[v${i}]`,
       );
     } else {
       const videoChain: string[] = [
@@ -268,7 +392,7 @@ export function buildRenderFfmpegArgs(input: RenderShortInput, totalDurationSec:
       }
       videoChain.push(`tpad=stop_mode=clone:stop_duration=${clipDur.toFixed(4)}`);
       videoChain.push(trimTail);
-      filterParts.push(`[${i}:v]${videoChain.join(',')}[v${i}]`);
+      filterParts.push(`[${mainIdx}:v]${videoChain.join(',')}[v${i}]`);
     }
   }
 
@@ -280,8 +404,9 @@ export function buildRenderFfmpegArgs(input: RenderShortInput, totalDurationSec:
       offsetSec += baseDurations[i - 1]!;
       cutOffsetsSec.push(offsetSec);
       const outLabel = `[vx${i}]`;
+      const transitionName = DYNAMIC_TRANSITIONS[(i - 1) % DYNAMIC_TRANSITIONS.length]!;
       filterParts.push(
-        `${currentVideoLabel}[v${i}]xfade=transition=fade:duration=${transitionSec.toFixed(4)}:offset=${offsetSec.toFixed(4)}${outLabel}`,
+        `${currentVideoLabel}[v${i}]xfade=transition=${transitionName}:duration=${transitionSec.toFixed(4)}:offset=${offsetSec.toFixed(4)}${outLabel}`,
       );
       currentVideoLabel = outLabel;
     }

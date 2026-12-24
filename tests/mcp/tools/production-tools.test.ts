@@ -450,4 +450,108 @@ describe('MCP production tools (narration, scene visual, render)', () => {
       }),
     ]);
   });
+
+  it('extracts best-effort 2.5D foreground cutout, passes it to renderShort, and reuses existing image when animating in Stage 2', async () => {
+    const dir = createTempDir('casulo-25d-stage2-');
+    const musicDir = path.join(dir, 'music');
+    fs.mkdirSync(musicDir, { recursive: true });
+    const repo = new CasuloRepository(openDatabase(':memory:'));
+    const store = new ArtifactStore(dir);
+    repo.createRun({
+      id: 'run-25d',
+      slotKey: '2026-12-24#1',
+      replacementCount: 0,
+      category: 'ciencia',
+      version: 1,
+    });
+    await store.ensureRunDir('run-25d');
+
+    const gemini = {
+      defaultImageModel: 'gemini-2.5-flash-image',
+      generateImage1k: vi.fn().mockResolvedValue(Buffer.from('png-scene-1')),
+    };
+    const cutoutProvider = {
+      name: 'fal-cutout',
+      model: 'fal-ai/birefnet/v2',
+      extractForeground: vi.fn(async (_img: string, outPath: string) => {
+        fs.writeFileSync(outPath, Buffer.from('fg-rgba-png'));
+        return { foregroundPath: outPath, coverage: 0.35 };
+      }),
+    };
+    const videoAnimator = {
+      name: 'fal-video',
+      defaultModel: 'minimax/h3-max-turbo/image-to-video',
+      defaultResolution: '768P' as const,
+      defaultDurationSec: 3.5,
+      animateImage: vi.fn().mockResolvedValue(Buffer.from('mp4-hook')),
+    };
+
+    // Stage 1: static image + best-effort 2.5D cutout
+    const stage1 = await generateSceneVisual(
+      { repo, store, gemini: gemini as never, videoAnimator, cutoutProvider, enable25dParallax: true },
+      { runId: 'run-25d', sceneIndex: 1, visualPrompt: 'Cartoon astronaut floating' },
+    );
+    const fgPath = store.getSceneForegroundPath('run-25d', 1);
+    expect(stage1.assetType).toBe('image');
+    expect(stage1.foregroundPath).toBe(fgPath);
+    expect(fs.existsSync(fgPath)).toBe(true);
+    expect(stage1.estimatedCostUsd).toBeCloseTo(0.039 + 0.0015, 6);
+
+    // renderShort forwards foregroundPath automatically
+    const narrationPath = path.join(store.getRunDir('run-25d'), 'narration.wav');
+    fs.writeFileSync(narrationPath, Buffer.from('wav'));
+    await store.writeJson('run-25d', 'script.json', {
+      narrationText: 'Teste 2.5D.',
+      estimatedSeconds: 26,
+      musicMood: 'science',
+      scenes: [{ index: 1, durationSec: 26, visualPrompt: 'Astronaut', cameraMotion: 'zoom_in' }],
+    } satisfies ScriptStoryboard);
+    await store.writeJson('run-25d', 'captions.json', {
+      audioPath: narrationPath,
+      durationSec: 26,
+      words: [{ word: 'Teste', startSec: 0, endSec: 0.5 }],
+      source: 'fallback',
+    } satisfies CaptionTrack);
+
+    const renderVideo = vi.fn(async (input: { outputPath: string }) => {
+      fs.writeFileSync(input.outputPath, Buffer.from('mp4-25d'));
+      return { videoPath: input.outputPath, durationSec: 26, sizeBytes: 7 };
+    });
+    await renderShort({ repo, store, musicDir, renderVideo }, { runId: 'run-25d', version: 1 });
+    expect(renderVideo.mock.calls[0]?.[0].scenes[0]).toMatchObject({
+      assetType: 'image',
+      foregroundPath: fgPath,
+    });
+
+    // Stage 2: animateAi + reuseExistingImage skips Gemini Image and cleans up -fg.png
+    const stage2 = await generateSceneVisual(
+      { repo, store, gemini: gemini as never, videoAnimator, cutoutProvider, enable25dParallax: true },
+      {
+        runId: 'run-25d',
+        sceneIndex: 1,
+        visualPrompt: 'Cartoon astronaut floating',
+        animateAi: true,
+        reuseExistingImage: true,
+        durationSec: 3.5,
+      },
+    );
+    expect(gemini.generateImage1k).toHaveBeenCalledTimes(1);
+    expect(stage2.assetType).toBe('video');
+    expect(stage2.estimatedCostUsd).toBeCloseTo(0.14, 6);
+    expect(fs.existsSync(fgPath)).toBe(false);
+
+    // Cutout API errors degrade gracefully without failing scene generation
+    const failingCutout = {
+      name: 'fal-cutout',
+      model: 'fal-ai/birefnet/v2',
+      extractForeground: vi.fn().mockRejectedValue(new Error('BiRefNet timeout')),
+    };
+    const fallbackRes = await generateSceneVisual(
+      { repo, store, gemini: gemini as never, cutoutProvider: failingCutout, enable25dParallax: true },
+      { runId: 'run-25d', sceneIndex: 2, visualPrompt: 'Wide canyon landscape' },
+    );
+    expect(fallbackRes.assetType).toBe('image');
+    expect(fallbackRes.foregroundPath).toBeUndefined();
+    expect(fallbackRes.estimatedCostUsd).toBeCloseTo(0.039, 6);
+  });
 });

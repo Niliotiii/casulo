@@ -46,6 +46,8 @@ interface PendingRevisionState {
   researchPath?: string;
   pickedAngle?: string;
   excludeTrackId?: string;
+  reuseExistingImage?: boolean;
+  skipPromptMutation?: boolean;
   persistedOverrides: RunOverrides;
   sceneOverrides: RunOverrides;
 }
@@ -273,6 +275,106 @@ export class PipelineOrchestrator {
     }
   }
 
+  async animateHookAndResubmit(runId: string): Promise<RunRecord> {
+    if (!this.deps.config.falApiKey) {
+      throw new Error('FAL_API_KEY não está configurada; não é possível animar o gancho com IA.');
+    }
+
+    const existing = this.requireRun(runId);
+    if (existing.status !== 'AWAITING_APPROVAL') {
+      throw new Error(
+        `Cannot animate hook for run "${runId}" in status ${existing.status}; only AWAITING_APPROVAL runs can be animated`,
+      );
+    }
+
+    const script = await this.deps.store.readJson<ScriptStoryboard>(runId, 'script.json');
+    const sortedScenes = selectScenes(script.scenes);
+    if (sortedScenes.length === 0) {
+      throw new Error(`Cannot animate hook for run "${runId}": script.json has no scenes`);
+    }
+
+    const maxHooks = Math.max(1, this.deps.config.maxHybridAiScenes);
+    const markedScenes = sortedScenes.filter((scene) => scene.animateWithAi);
+    const candidateScenes = (markedScenes.length > 0 ? markedScenes : [sortedScenes[0]!]).slice(
+      0,
+      maxHooks,
+    );
+    const targetScenes = candidateScenes.filter(
+      (scene) => !this.deps.store.exists(this.deps.store.getScenePath(runId, scene.index, 'mp4')),
+    );
+    if (targetScenes.length === 0) {
+      throw new Error(`O gancho da execução "${runId}" já está animado com vídeo IA.`);
+    }
+
+    const claimed = this.deps.repo.transitionRunStatus(
+      runId,
+      ['AWAITING_APPROVAL'],
+      'REVISING',
+      { lastError: null },
+    );
+    if (!claimed) {
+      const current = this.requireRun(runId);
+      throw new Error(
+        `Cannot animate hook for run "${runId}" in status ${current.status}; only AWAITING_APPROVAL runs can be animated`,
+      );
+    }
+
+    try {
+      const targetIndices = targetScenes.map((scene) => scene.index);
+      const nextVersion = claimed.version + 1;
+      const persistedOverrides: RunOverrides = { ...(claimed.overridesJson ?? {}) };
+      if (persistedOverrides.animateAi === false) {
+        delete persistedOverrides.animateAi;
+      }
+      if (!persistedOverrides.musicTrackId) {
+        const previousTrack = this.deps.repo.getSetting(musicTrackSettingKey(runId))?.trim();
+        if (previousTrack) {
+          persistedOverrides.musicTrackId = previousTrack;
+        }
+      }
+      const sceneOverrides: RunOverrides = { ...persistedOverrides, animateAi: true };
+
+      const revisionPlan: RevisionPlan = {
+        target: 'scenes_only',
+        rationale: 'Estágio 2: animar cena(s) de gancho com vídeo IA reutilizando a imagem aprovada.',
+        sceneIndices: targetIndices,
+        overrides: { animateAi: true },
+      };
+
+      const pending: PendingRevisionState = {
+        targetVersion: nextVersion,
+        plan: revisionPlan,
+        feedbackText: 'Animar gancho com vídeo IA (Estágio 2)',
+        completedStages: [],
+        completedSceneIndices: [],
+        reuseExistingImage: true,
+        skipPromptMutation: true,
+        persistedOverrides,
+        sceneOverrides,
+      };
+
+      this.deps.repo.updateRun(runId, {
+        status: 'REVISING',
+        version: nextVersion,
+        overridesJson: toOverridesOrNull(persistedOverrides),
+        lastError: null,
+      });
+
+      this.deps.repo.addRevision({
+        runId,
+        version: nextVersion,
+        feedbackText: pending.feedbackText,
+        revisionPlan,
+      });
+
+      this.savePendingRevision(runId, pending);
+      return await this.executeRevision(runId, pending);
+    } catch (err) {
+      await this.handleRunFailure(runId, err);
+      throw err;
+    }
+  }
+
   async discardRun(runId: string): Promise<DiscardRunResult> {
     const discarded = this.deps.repo.transitionRunStatus(
       runId,
@@ -461,17 +563,19 @@ export class PipelineOrchestrator {
               : null;
 
           let scriptChanged = false;
-          const updatedScenes = script.scenes.map((scene) => {
-            if (targetIndexSet && !targetIndexSet.has(scene.index)) {
-              return scene;
-            }
-            const nextPrompt = applySceneInstruction(scene.visualPrompt, instruction);
-            if (nextPrompt !== scene.visualPrompt) {
-              scriptChanged = true;
-              return { ...scene, visualPrompt: nextPrompt };
-            }
-            return scene;
-          });
+          const updatedScenes = pending.skipPromptMutation
+            ? script.scenes
+            : script.scenes.map((scene) => {
+                if (targetIndexSet && !targetIndexSet.has(scene.index)) {
+                  return scene;
+                }
+                const nextPrompt = applySceneInstruction(scene.visualPrompt, instruction);
+                if (nextPrompt !== scene.visualPrompt) {
+                  scriptChanged = true;
+                  return { ...scene, visualPrompt: nextPrompt };
+                }
+                return scene;
+              });
 
           if (scriptChanged) {
             await this.deps.store.writeJson(runId, 'script.json', {
@@ -483,7 +587,13 @@ export class PipelineOrchestrator {
           const pendingScenes = selectScenes(updatedScenes, plan.sceneIndices).filter(
             (scene) => !pending.completedSceneIndices.includes(scene.index),
           );
-          await this.generateScenesStage(runId, pendingScenes, sceneOverrides, markSceneDone);
+          await this.generateScenesStage(
+            runId,
+            pendingScenes,
+            sceneOverrides,
+            markSceneDone,
+            pending.reuseExistingImage === true,
+          );
           markDone('scenes');
         }
 
@@ -788,11 +898,13 @@ export class PipelineOrchestrator {
     scenes: ScenePlan[],
     overrides: RunOverrides,
     onSceneComplete?: (sceneIndex: number) => void,
+    reuseExistingImage = false,
   ): Promise<GenerateSceneVisualOutput[]> {
     const results: GenerateSceneVisualOutput[] = [];
     const hybridAllowed =
       overrides.animateAi === undefined &&
       this.deps.config.hybridAiVideoEnabled &&
+      !this.deps.config.deferAiVideoToApproval &&
       Boolean(this.deps.config.falApiKey);
     const maxHybrid = this.deps.config.maxHybridAiScenes;
     let hybridUsed = 0;
@@ -813,6 +925,7 @@ export class PipelineOrchestrator {
           ...(scene.motionPrompt ? { motionPrompt: scene.motionPrompt } : {}),
           aspectRatio: '9:16',
           durationSec: animateAi ? this.deps.config.falVideoDurationSec : scene.durationSec,
+          ...(reuseExistingImage ? { reuseExistingImage: true } : {}),
           ...(overrides.imageModel ? { imageModel: overrides.imageModel } : {}),
           ...(animateAi !== undefined ? { animateAi } : {}),
           ...(overrides.videoModel ? { videoModel: overrides.videoModel } : {}),

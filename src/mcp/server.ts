@@ -9,6 +9,7 @@ import type { z } from 'zod';
 import { loadConfig } from '../config.js';
 import { CasuloRepository } from '../db/repository.js';
 import { openDatabase } from '../db/schema.js';
+import { FalCutoutProvider, type ForegroundCutoutProvider } from '../providers/fal-cutout.js';
 import { FalVideoAnimator, type VideoAnimator } from '../providers/fal-video.js';
 import { GeminiProvider } from '../providers/gemini.js';
 import { GeminiTtsProvider, type TtsProvider } from '../providers/tts.js';
@@ -56,6 +57,8 @@ export interface McpToolDeps {
   notifyOwner: ApprovalNotifier;
   groqApiKey?: string;
   videoAnimator?: VideoAnimator | null;
+  cutoutProvider?: ForegroundCutoutProvider | null;
+  enable25dParallax?: boolean;
   llmModel?: string;
   probeDuration?: (audioPath: string) => Promise<number>;
   renderVideo?: RenderShortDeps['renderVideo'];
@@ -264,6 +267,8 @@ export function createDepsFromEnv(env: NodeJS.ProcessEnv = process.env): {
         defaultDurationSec: config.falVideoDurationSec,
       })
     : null;
+  const cutoutProvider =
+    config.falApiKey && config.enable25dParallax ? new FalCutoutProvider(config.falApiKey) : null;
 
   const deps: McpToolDeps = {
     repo,
@@ -274,6 +279,8 @@ export function createDepsFromEnv(env: NodeJS.ProcessEnv = process.env): {
     musicDir: config.musicDir,
     groqApiKey: config.groqApiKey,
     videoAnimator,
+    cutoutProvider,
+    enable25dParallax: config.enable25dParallax,
     llmModel: config.defaultLlmModel,
     notifyOwner: async () => {
       throw new Error(

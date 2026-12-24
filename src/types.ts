@@ -145,6 +145,7 @@ export const COST_STAGES = [
   'roteiro',
   'narracao',
   'imagens',
+  'recorte_25d',
   'animacao_ia',
   'revisao',
   'publicacao',
@@ -158,6 +159,7 @@ export const COST_TOOLS = [
   'gemini_image',
   'gemini_tts',
   'groq_whisper',
+  'fal_cutout',
   'fal_video',
   'legacy',
 ] as const;

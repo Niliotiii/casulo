@@ -967,7 +967,11 @@ describe('PipelineOrchestrator', () => {
     };
 
     const h = createHarness({
-      envOverrides: { FAL_API_KEY: 'fal-live-key', MAX_HYBRID_AI_SCENES: '2' },
+      envOverrides: {
+        FAL_API_KEY: 'fal-live-key',
+        MAX_HYBRID_AI_SCENES: '2',
+        DEFER_AI_VIDEO_TO_APPROVAL: 'false',
+      },
       scriptOverride: hybridScript,
     });
     cleanups.push({ db: h.db, tmpDir: h.tmpDir });
@@ -986,5 +990,61 @@ describe('PipelineOrchestrator', () => {
     // Capped at 2 even though scenes 4 and 5 also requested animateWithAi
     expect(sceneCalls[3]?.args.animateAi).toBeUndefined();
     expect(sceneCalls[4]?.args.animateAi).toBeUndefined();
+  });
+
+  it('defers AI video in Stage 1 by default and animates hook reusing existing image on animateHookAndResubmit', async () => {
+    const hybridScript: ScriptStoryboard = {
+      titleCard: 'SEUS BANCOS FECHARAM?!',
+      narrationText: 'Você acorda e nenhum banco abre.',
+      estimatedSeconds: 30,
+      musicMood: 'finance',
+      scenes: [
+        { index: 1, durationSec: 4.5, visualPrompt: 'S1', cameraMotion: 'zoom_in', animateWithAi: true, motionPrompt: 'fast push-in' },
+        { index: 2, durationSec: 4, visualPrompt: 'S2', cameraMotion: 'pan_left', animateWithAi: false },
+        { index: 3, durationSec: 4, visualPrompt: 'S3', cameraMotion: 'zoom_out', animateWithAi: true, motionPrompt: 'dramatic shake' },
+      ],
+    };
+
+    const h = createHarness({
+      envOverrides: { FAL_API_KEY: 'fal-live-key', MAX_HYBRID_AI_SCENES: '1' },
+      scriptOverride: hybridScript,
+    });
+    cleanups.push({ db: h.db, tmpDir: h.tmpDir });
+
+    // Stage 1: zero AI video calls during initial draft
+    const runV1 = await h.orchestrator.startManualRun('financas');
+    expect(runV1.status).toBe('AWAITING_APPROVAL');
+    expect(runV1.version).toBe(1);
+    const stage1SceneCalls = h.calls.filter((c) => c.name === 'generate_scene_visual');
+    expect(stage1SceneCalls).toHaveLength(3);
+    expect(stage1SceneCalls.every((c) => c.args.animateAi === undefined)).toBe(true);
+
+    // Stage 2: animateHookAndResubmit animates Scene 1 reusing existing PNG, bumps version, and resubmits
+    const beforeLen = h.calls.length;
+    const runV2 = await h.orchestrator.animateHookAndResubmit(runV1.id);
+    expect(runV2.status).toBe('AWAITING_APPROVAL');
+    expect(runV2.version).toBe(2);
+
+    const stage2Calls = h.calls.slice(beforeLen);
+    expect(stage2Calls.map((c) => c.name)).toEqual([
+      'generate_scene_visual',
+      'render_short',
+      'submit_for_approval',
+    ]);
+    expect(stage2Calls[0]?.args).toMatchObject({
+      runId: runV1.id,
+      sceneIndex: 1,
+      animateAi: true,
+      reuseExistingImage: true,
+      durationSec: 3.5,
+      motionPrompt: 'fast push-in',
+    });
+    expect(stage2Calls[1]?.args).toMatchObject({
+      runId: runV1.id,
+      version: 2,
+    });
+
+    // Clicking stale Stage 1 animate button again after scene-1.mp4 exists must be rejected without billing fal.ai
+    await expect(h.orchestrator.animateHookAndResubmit(runV1.id)).rejects.toThrow(/já está animado/i);
   });
 });

@@ -230,13 +230,15 @@ describe('FFmpeg short renderer', () => {
       6.0,
     );
     const fc = args[args.indexOf('-filter_complex') + 1]!;
-    const xfadeIdx = fc.indexOf('xfade=transition=fade:duration=0.1200:');
+    const xfadeIdx = fc.indexOf('xfade=transition=slideleft:duration=0.1800:');
     const vignetteIdx = fc.indexOf('vignette=angle=PI/5');
     const assIdx = fc.indexOf(`ass=filename=${expectedEscaped}`);
 
     expect(xfadeIdx).toBeGreaterThanOrEqual(0);
     expect(vignetteIdx).toBeGreaterThan(xfadeIdx);
     expect(assIdx).toBeGreaterThan(vignetteIdx);
+    // Cubic ease-out + entrance punch on single-layer image scene
+    expect(fc).toContain('exp(-on/4.5)');
     expect(fc).toContain('volume=-18dB');
     expect(fc).toContain('sidechaincompress=');
     expect(fc).toContain('afade=t=out:st=4.8000:d=1.2000');
@@ -275,10 +277,87 @@ describe('FFmpeg short renderer', () => {
     // No -stream_loop for video inputs (only music uses -stream_loop)
     expect(args).not.toContain('-stream_loop');
     const fc = args[args.indexOf('-filter_complex') + 1]!;
-    // Video scene 0 capped at 5.0 - 0.12 = 4.8800 base duration so clip (4.88 + 0.12 = 5.00) never loops
-    expect(fc).toContain('offset=4.8800');
+    // Video scene 0 capped at 5.0 - 0.18 = 4.8200 base duration so clip (4.82 + 0.18 = 5.00) never loops
+    expect(fc).toContain('offset=4.8200');
     expect(fc).toContain('tpad=stop_mode=clone');
+    // Long static scene (>= 4.2s) gets rhythmic cut-in zoom punch
+    expect(fc).toContain('+0.12/(1+exp(-(on-');
   });
+
+  it('renders 2-layer 2.5D parallax scene with RGBA foreground overlay + blurred background + dynamic xfade', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'casulo-ffmpeg-25d-'));
+    tmpDirs.push(dir);
+    const { img1, img2, wav } = createSyntheticAssets(dir);
+    const fg1 = path.join(dir, 's1-fg.png');
+    execFileSync(
+      ffmpegBin,
+      [
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=yellow:s=540x960:d=0.04,format=rgba,geq=r=255:g=220:b=0:a=if(between(X\\,150\\,390)*between(Y\\,200\\,760)\\,255\\,0)',
+        '-frames:v',
+        '1',
+        fg1,
+      ],
+      { stdio: 'ignore' },
+    );
+
+    const out = path.join(dir, 'out-25d.mp4');
+    const args = buildRenderFfmpegArgs(
+      {
+        scenes: [
+          {
+            assetPath: img1,
+            assetType: 'image',
+            foregroundPath: fg1,
+            cameraMotion: 'zoom_in',
+            weight: 1,
+          },
+          {
+            assetPath: img2,
+            assetType: 'image',
+            cameraMotion: 'pan_right',
+            weight: 1,
+          },
+        ],
+        narrationPath: wav,
+        assPath: null,
+        musicPath: null,
+        outputPath: out,
+      },
+      2.5,
+    );
+    const fc = args[args.indexOf('-filter_complex') + 1]!;
+    expect(fc).toContain('gblur=sigma=8');
+    expect(fc).toContain('overlay=x=');
+    expect(fc).toContain('xfade=transition=slideleft:');
+
+    const res = await renderShortVideo({
+      scenes: [
+        {
+          assetPath: img1,
+          assetType: 'image',
+          foregroundPath: fg1,
+          cameraMotion: 'zoom_in',
+          weight: 1,
+        },
+        {
+          assetPath: img2,
+          assetType: 'image',
+          cameraMotion: 'pan_right',
+          weight: 1,
+        },
+      ],
+      narrationPath: wav,
+      assPath: null,
+      musicPath: null,
+      outputPath: out,
+    });
+    expect(fs.existsSync(res.videoPath)).toBe(true);
+    expect(res.durationSec).toBeGreaterThan(2.0);
+  }, 30000);
 
   it('extracts a < 2MB JPEG thumbnail frame from an MP4 video', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'casulo-thumb-'));

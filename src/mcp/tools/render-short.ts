@@ -116,9 +116,11 @@ export async function renderShort(
     }
 
     if (deps.store.exists(pngPath)) {
+      const fgPath = deps.store.getSceneForegroundPath(input.runId, scene.index);
       return {
         assetPath: pngPath,
         assetType: 'image',
+        ...(deps.store.exists(fgPath) ? { foregroundPath: fgPath } : {}),
         cameraMotion: scene.cameraMotion,
         weight: scene.durationSec,
       };

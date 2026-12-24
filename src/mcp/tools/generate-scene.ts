@@ -3,8 +3,10 @@ import { z } from 'zod';
 import type { CasuloRepository } from '../../db/repository.js';
 import type { ArtifactStore } from '../../storage/artifacts.js';
 import type { GeminiProvider } from '../../providers/gemini.js';
+import type { ForegroundCutoutProvider } from '../../providers/fal-cutout.js';
 import type { VideoAnimator } from '../../providers/fal-video.js';
 import {
+  estimateCostUsd,
   estimateFalVideoCostUsd,
   estimateImageCostUsd,
   resolveFalBilledDurationSec,
@@ -19,6 +21,7 @@ export const generateSceneVisualInputSchema = z.object({
   aspectRatio: z.string().min(1).default('9:16'),
   imageModel: z.string().optional(),
   animateAi: z.boolean().optional().default(false),
+  reuseExistingImage: z.boolean().optional().default(false),
   videoModel: z.string().optional(),
   durationSec: z.number().positive().optional(),
 });
@@ -29,6 +32,7 @@ export interface GenerateSceneVisualOutput {
   sceneIndex: number;
   assetPath: string;
   imagePath: string;
+  foregroundPath?: string;
   videoPath?: string;
   assetType: 'image' | 'video';
   modelUsed: string;
@@ -40,6 +44,8 @@ export interface GenerateSceneVisualDeps {
   store: ArtifactStore;
   gemini: GeminiProvider;
   videoAnimator?: VideoAnimator | null;
+  cutoutProvider?: ForegroundCutoutProvider | null;
+  enable25dParallax?: boolean;
 }
 
 const HAND_DRAWN_2D_STYLE_GUARDRAIL =
@@ -69,16 +75,22 @@ export async function generateSceneVisual(
   await deps.store.ensureRunDir(input.runId);
 
   const imagePath = deps.store.getScenePath(input.runId, input.sceneIndex, 'png');
-  const imageBuffer = await deps.gemini.generateImage1k({
-    prompt: buildStyledVisualPrompt(input.visualPrompt),
-    aspectRatio: input.aspectRatio,
-    ...(input.imageModel ? { model: input.imageModel } : {}),
-  });
-  await fs.promises.writeFile(imagePath, imageBuffer);
-
+  const fgPath = deps.store.getSceneForegroundPath(input.runId, input.sceneIndex);
   const resolvedImageModel =
     input.imageModel ?? deps.gemini.defaultImageModel ?? 'gemini-2.5-flash-image';
-  const imageCostUsd = estimateImageCostUsd(resolvedImageModel, 1);
+
+  let imageCostUsd = 0;
+  const reusedImage = input.reuseExistingImage && deps.store.exists(imagePath);
+  if (!reusedImage) {
+    const imageBuffer = await deps.gemini.generateImage1k({
+      prompt: buildStyledVisualPrompt(input.visualPrompt),
+      aspectRatio: input.aspectRatio,
+      ...(input.imageModel ? { model: input.imageModel } : {}),
+    });
+    await fs.promises.writeFile(imagePath, imageBuffer);
+    imageCostUsd = estimateImageCostUsd(resolvedImageModel, 1);
+  }
+
   let estimatedCostUsd = imageCostUsd;
 
   if (input.animateAi) {
@@ -97,6 +109,7 @@ export async function generateSceneVisual(
 
     const videoPath = deps.store.getScenePath(input.runId, input.sceneIndex, 'mp4');
     await fs.promises.writeFile(videoPath, videoBuffer);
+    await fs.promises.rm(fgPath, { force: true });
 
     const videoModelLabel = resolvedVideoModel ?? deps.videoAnimator!.name;
     const videoCostUsd = estimateFalVideoCostUsd(
@@ -105,13 +118,15 @@ export async function generateSceneVisual(
       deps.videoAnimator!.defaultResolution,
     );
     estimatedCostUsd = Number((imageCostUsd + videoCostUsd).toFixed(6));
-    deps.repo.recordCostEvent({
-      runId: input.runId,
-      stage: 'imagens',
-      tool: 'gemini_image',
-      model: resolvedImageModel,
-      amountUsd: imageCostUsd,
-    });
+    if (!reusedImage) {
+      deps.repo.recordCostEvent({
+        runId: input.runId,
+        stage: 'imagens',
+        tool: 'gemini_image',
+        model: resolvedImageModel,
+        amountUsd: imageCostUsd,
+      });
+    }
     deps.repo.recordCostEvent({
       runId: input.runId,
       stage: 'animacao_ia',
@@ -134,18 +149,49 @@ export async function generateSceneVisual(
   const videoPath = deps.store.getScenePath(input.runId, input.sceneIndex, 'mp4');
   await fs.promises.rm(videoPath, { force: true });
 
-  deps.repo.recordCostEvent({
-    runId: input.runId,
-    stage: 'imagens',
-    tool: 'gemini_image',
-    model: resolvedImageModel,
-    amountUsd: imageCostUsd,
-  });
+  if (!reusedImage) {
+    deps.repo.recordCostEvent({
+      runId: input.runId,
+      stage: 'imagens',
+      tool: 'gemini_image',
+      model: resolvedImageModel,
+      amountUsd: imageCostUsd,
+    });
+  }
+
+  let foregroundPath: string | undefined;
+  const shouldExtractCutout = deps.enable25dParallax !== false && Boolean(deps.cutoutProvider);
+  if (shouldExtractCutout) {
+    try {
+      const cutout = await deps.cutoutProvider!.extractForeground(imagePath, fgPath);
+      const cutoutCostUsd = estimateCostUsd('fal_cutout_25d', 1);
+      estimatedCostUsd = Number((estimatedCostUsd + cutoutCostUsd).toFixed(6));
+      deps.repo.recordCostEvent({
+        runId: input.runId,
+        stage: 'recorte_25d',
+        tool: 'fal_cutout',
+        model: deps.cutoutProvider!.model,
+        amountUsd: cutoutCostUsd,
+      });
+      if (cutout.foregroundPath) {
+        foregroundPath = cutout.foregroundPath;
+      }
+    } catch (err) {
+      await fs.promises.rm(fgPath, { force: true });
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(
+        `[scene] 2.5D cutout fallback (run=${input.runId}, scene=${input.sceneIndex}): ${msg}`,
+      );
+    }
+  } else {
+    await fs.promises.rm(fgPath, { force: true });
+  }
 
   return {
     sceneIndex: input.sceneIndex,
     assetPath: imagePath,
     imagePath,
+    ...(foregroundPath ? { foregroundPath } : {}),
     assetType: 'image',
     modelUsed: resolvedImageModel,
     estimatedCostUsd,

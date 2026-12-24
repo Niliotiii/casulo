@@ -316,6 +316,23 @@ export function renderDashboardHtml(): string {
     .c-amber { color: var(--amber); }
     .c-red { color: var(--red); }
     .c-accent { color: var(--accent); }
+    .c-purple { color: var(--accent-2); }
+    .notice {
+      margin-bottom: 14px;
+      padding: 11px 14px;
+      border-radius: 10px;
+      font-size: 0.84rem;
+      background: rgba(251, 191, 36, 0.1);
+      border: 1px solid rgba(251, 191, 36, 0.35);
+      color: #fde68a;
+    }
+    .notice code {
+      font-family: var(--mono);
+      background: rgba(11, 15, 23, 0.5);
+      padding: 2px 6px;
+      border-radius: 5px;
+      color: var(--text);
+    }
   </style>
 </head>
 <body>
@@ -355,11 +372,14 @@ export function renderDashboardHtml(): string {
           <option value="FAILED">Falhas</option>
           <option value="IN_PROGRESS">Em andamento</option>
         </select>
+        <button class="btn" id="btn-sync-yt" type="button">▶ Sync YouTube</button>
         <button class="btn" id="btn-refresh" type="button">↻ Atualizar</button>
       </div>
     </div>
 
+    <div class="notice" id="yt-banner" style="display:none;"></div>
     <section class="grid-kpi" id="kpi-volumes"></section>
+    <section class="grid-kpi" id="kpi-audience"></section>
     <section class="grid-kpi" id="kpi-finance"></section>
 
     <section class="grid-2">
@@ -397,6 +417,7 @@ export function renderDashboardHtml(): string {
               <th>Categoria</th>
               <th>Tema / ID</th>
               <th>Status</th>
+              <th class="num">Views / Likes</th>
               <th class="num">Ajustes</th>
               <th class="num">Custo (R$)</th>
               <th class="num">Custo (US$)</th>
@@ -464,6 +485,11 @@ export function renderDashboardHtml(): string {
       return Number(pct).toFixed(1).replace('.', ',') + '%';
     }
 
+    function fmtInt(n) {
+      if (n === null || n === undefined || !Number.isFinite(Number(n))) return '—';
+      return Math.round(Number(n)).toLocaleString('pt-BR');
+    }
+
     function fmtDateShort(iso) {
       if (!iso) return '—';
       const d = new Date(iso);
@@ -500,6 +526,58 @@ export function renderDashboardHtml(): string {
       ];
 
       document.getElementById('kpi-volumes').innerHTML = volCards.map(c =>
+        '<div class="card">' +
+          '<div class="kpi-label">' + esc(c.label) + '</div>' +
+          '<div class="kpi-value ' + esc(c.cls) + '">' + esc(c.value) + '</div>' +
+          '<div class="kpi-sub">' + esc(c.sub) + '</div>' +
+        '</div>'
+      ).join('');
+
+      const ytSync = data.youtubeSync || {};
+      const bannerEl = document.getElementById('yt-banner');
+      if (ytSync.needsReauth || ytSync.error) {
+        bannerEl.style.display = 'block';
+        bannerEl.innerHTML =
+          '<strong>YouTube Views:</strong> ' + esc(ytSync.error || 'Reautorize o YouTube para sincronizar visualizações.') +
+          (ytSync.needsReauth ? ' <code>npm run auth:youtube</code>' : '');
+      } else {
+        bannerEl.style.display = 'none';
+      }
+
+      const audCards = [
+        {
+          label: 'Visualizações totais',
+          value: fmtInt(s.totalViews),
+          sub: s.avgViewsPerPublished === null ? 'nenhum publicado' : fmtInt(s.avgViewsPerPublished) + ' views / publicado',
+          cls: 'c-purple',
+        },
+        {
+          label: 'Curtidas / Comentários',
+          value: fmtInt(s.totalLikes) + ' / ' + fmtInt(s.totalComments),
+          sub: 'interações nos Shorts publicados',
+          cls: 'c-green',
+        },
+        {
+          label: 'Taxa de engajamento',
+          value: fmtPct(s.engagementRatePct),
+          sub: '(curtidas + comentários) / views',
+          cls: '',
+        },
+        {
+          label: 'Custo / 1.000 views',
+          value: s.costPer1kViewsUsd === null ? '—' : fmtBrl(s.costPer1kViewsUsd, rate),
+          sub: s.costPer1kViewsUsd === null ? 'aguardando visualizações' : fmtUsd(s.costPer1kViewsUsd) + ' / 1k views',
+          cls: 'c-accent',
+        },
+        {
+          label: 'Último sync YouTube',
+          value: ytSync.syncedAt ? fmtDateShort(ytSync.syncedAt) : '—',
+          sub: ytSync.needsReauth ? 'requer reautorização' : (ytSync.syncedCount || 0) + ' vídeo(s) sincronizado(s)',
+          cls: ytSync.needsReauth ? 'c-amber' : '',
+        },
+      ];
+
+      document.getElementById('kpi-audience').innerHTML = audCards.map(c =>
         '<div class="card">' +
           '<div class="kpi-label">' + esc(c.label) + '</div>' +
           '<div class="kpi-value ' + esc(c.cls) + '">' + esc(c.value) + '</div>' +
@@ -609,7 +687,7 @@ export function renderDashboardHtml(): string {
       const rows = data.byCategory || [];
       document.getElementById('category-table').innerHTML =
         '<table><thead><tr>' +
-          '<th>Categoria</th><th class="num">Gerados</th><th class="num">Pub.</th><th class="num">Desc.</th><th class="num">Falhas</th><th class="num">Custo (R$)</th>' +
+          '<th>Categoria</th><th class="num">Gerados</th><th class="num">Pub.</th><th class="num">Desc.</th><th class="num">Views</th><th class="num">Custo (R$)</th>' +
         '</tr></thead><tbody>' +
         rows.map(r =>
           '<tr>' +
@@ -617,7 +695,7 @@ export function renderDashboardHtml(): string {
             '<td class="num">' + esc(r.generated) + '</td>' +
             '<td class="num c-green">' + esc(r.published) + '</td>' +
             '<td class="num">' + esc(r.discarded) + '</td>' +
-            '<td class="num ' + (r.failed > 0 ? 'c-red' : '') + '">' + esc(r.failed) + '</td>' +
+            '<td class="num c-purple">' + esc(fmtInt(r.views || 0)) + '</td>' +
             '<td class="num">' + esc(fmtBrl(r.costUsd, rate)) + '</td>' +
           '</tr>'
         ).join('') +
@@ -664,7 +742,7 @@ export function renderDashboardHtml(): string {
         videos.length + ' vídeo(s) — clique na linha para detalhar etapas/ferramentas';
 
       if (!videos.length) {
-        tbody.innerHTML = '<tr><td colspan="7" class="empty">Nenhum vídeo encontrado para os filtros aplicados.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="8" class="empty">Nenhum vídeo encontrado para os filtros aplicados.</td></tr>';
         return;
       }
 
@@ -675,12 +753,16 @@ export function renderDashboardHtml(): string {
         const ytHtml = isSafeHttps(v.youtubeUrl)
           ? ' <a class="yt-link" href="' + esc(v.youtubeUrl) + '" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">YouTube ↗</a>'
           : '';
+        const viewsCell = v.viewCount !== null && v.viewCount !== undefined
+          ? '<strong>' + esc(fmtInt(v.viewCount)) + '</strong><div style="font-size:0.72rem;color:var(--muted);">♥ ' + esc(fmtInt(v.likeCount || 0)) + ' • 💬 ' + esc(fmtInt(v.commentCount || 0)) + '</div>'
+          : '<span style="color:var(--muted);">—</span>';
         html.push(
           '<tr class="video-row" data-id="' + esc(v.id) + '">' +
             '<td style="white-space:nowrap;">' + esc(arrow) + ' ' + esc(fmtDateShort(v.createdAt)) + '</td>' +
             '<td>' + esc(CATEGORY_LABELS[v.category] || v.category) + '</td>' +
             '<td><strong>' + esc(v.topic || '(sem tema)') + '</strong>' + ytHtml + '<div style="font-size:0.75rem;color:var(--muted);font-family:var(--mono);">#' + esc(v.id) + ' • v' + esc(v.version) + '</div></td>' +
             '<td><span class="status-tag ' + esc(statusClass(v.status)) + '">' + esc(STATUS_LABELS[v.status] || v.status) + '</span></td>' +
+            '<td class="num">' + viewsCell + '</td>' +
             '<td class="num">' + esc(v.revisionCount) + '</td>' +
             '<td class="num"><strong>' + esc(fmtBrl(v.costUsd, rate)) + '</strong></td>' +
             '<td class="num">' + esc(fmtUsd(v.costUsd)) + '</td>' +
@@ -702,7 +784,7 @@ export function renderDashboardHtml(): string {
             : '';
 
           html.push(
-            '<tr class="detail-row"><td colspan="7">' + chips + errHtml + '</td></tr>'
+            '<tr class="detail-row"><td colspan="8">' + chips + errHtml + '</td></tr>'
           );
         }
       }
@@ -766,6 +848,21 @@ export function renderDashboardHtml(): string {
 
     document.getElementById('btn-refresh').addEventListener('click', () => {
       loadDashboard().catch(console.error);
+    });
+
+    document.getElementById('btn-sync-yt').addEventListener('click', async () => {
+      const btn = document.getElementById('btn-sync-yt');
+      btn.disabled = true;
+      btn.textContent = '⏳ Sincronizando...';
+      try {
+        await fetch('/api/dashboard/sync-youtube', { method: 'POST', cache: 'no-store' });
+        await loadDashboard();
+      } catch (err) {
+        console.error(err);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '▶ Sync YouTube';
+      }
     });
 
     document.getElementById('video-search').addEventListener('input', (e) => {

@@ -66,11 +66,67 @@ describe('dashboard HTTP handler & embedded HTML view', () => {
     expect(html).toContain('<button data-days="1">24h</button>');
     expect(html).toContain('Math.max(2, Math.min(44');
     expect(html).toContain('labelStride');
+    expect(html).toContain('id="kpi-audience"');
+    expect(html).toContain('id="btn-sync-yt"');
     expect(renderDashboardHtml()).toBe(html);
 
     const postRes = await fetch(`${srv.url}/api/dashboard`, { method: 'POST' });
     expect(postRes.status).toBe(405);
     expect(postRes.headers.get('allow')).toContain('GET');
+
+    const syncMissingRes = await fetch(`${srv.url}/api/dashboard/sync-youtube`, { method: 'POST' });
+    expect(syncMissingRes.status).toBe(503);
+  });
+
+  it('exposes youtubeSync status on /api/dashboard and triggers sync via POST /api/dashboard/sync-youtube', async () => {
+    const db = openDatabase(':memory:');
+    cleanups.push(() => db.close());
+    const repo = new CasuloRepository(db);
+
+    let syncedCalls = 0;
+    const handler = createDashboardHandler({
+      repo,
+      config: {
+        cronSchedules: ['0 9 * * *'],
+        timezone: 'America/Sao_Paulo',
+        falVideoModel: 'minimax/h3-max/image-to-video',
+      },
+      scheduler: { isPaused: () => false },
+      syncYouTubeStats: async () => {
+        syncedCalls += 1;
+        return {
+          syncedAt: '2026-12-24T13:30:00.000Z',
+          syncedCount: 4,
+          needsReauth: false,
+          error: null,
+        };
+      },
+    });
+
+    const srv = await startTestServer(handler);
+    cleanups.push(srv.close);
+
+    const getRes = await fetch(`${srv.url}/api/dashboard`);
+    expect(getRes.status).toBe(200);
+    const getBody = (await getRes.json()) as {
+      youtubeSync: { syncedAt: string | null; needsReauth: boolean };
+      summary: { totalViews: number };
+    };
+    expect(getBody.youtubeSync).toEqual({
+      syncedAt: null,
+      syncedCount: 0,
+      needsReauth: false,
+      error: null,
+    });
+    expect(getBody.summary.totalViews).toBe(0);
+
+    const getSyncRes = await fetch(`${srv.url}/api/dashboard/sync-youtube`);
+    expect(getSyncRes.status).toBe(405);
+
+    const postSyncRes = await fetch(`${srv.url}/api/dashboard/sync-youtube`, { method: 'POST' });
+    expect(postSyncRes.status).toBe(200);
+    expect(await postSyncRes.json()).toMatchObject({ syncedCount: 4, needsReauth: false });
+    expect(syncedCalls).toBe(1);
   });
 
   it('serves /api/dashboard with pricing, scheduler, metrics, filters, and safe invalid-param handling', async () => {

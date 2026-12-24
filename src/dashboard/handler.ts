@@ -8,8 +8,10 @@ import {
   type DashboardFilter,
   type DashboardStatusFilter,
   type RunStatus,
+  type YouTubeStatsSyncStatus,
 } from '../types.js';
 import { estimateFalVideoCostUsd, getActivePricingSnapshot } from '../utils/cost.js';
+import { getYouTubeStatsSyncStatus } from '../utils/youtube-stats-sync.js';
 import { renderDashboardHtml } from './view.js';
 
 const CATEGORY_SET = new Set<string>(CATEGORIES);
@@ -31,9 +33,10 @@ const VALID_STATUS_FILTERS = new Set<string>([
 ]);
 
 export interface DashboardHandlerDeps {
-  repo: Pick<CasuloRepository, 'getDashboardMetrics'>;
+  repo: Pick<CasuloRepository, 'getDashboardMetrics' | 'getSetting'>;
   config: Pick<AppConfig, 'cronSchedules' | 'timezone' | 'falVideoModel'>;
   scheduler: Pick<PipelineScheduler, 'isPaused'>;
+  syncYouTubeStats?: () => Promise<YouTubeStatsSyncStatus>;
 }
 
 function parseDashboardFilter(searchParams: URLSearchParams): DashboardFilter {
@@ -69,6 +72,31 @@ export function createDashboardHandler(
 
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const method = req.method ?? 'GET';
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const pathname = url.pathname;
+
+    if (pathname === '/api/dashboard/sync-youtube') {
+      if (method !== 'POST') {
+        res.statusCode = 405;
+        res.setHeader('Allow', 'POST');
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify({ error: 'Method Not Allowed' }));
+        return;
+      }
+      if (!deps.syncYouTubeStats) {
+        res.statusCode = 503;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify({ error: 'YouTube stats sync is not configured' }));
+        return;
+      }
+      const status = await deps.syncYouTubeStats();
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.end(JSON.stringify(status));
+      return;
+    }
+
     if (method !== 'GET' && method !== 'HEAD') {
       res.statusCode = 405;
       res.setHeader('Allow', 'GET, HEAD');
@@ -76,9 +104,6 @@ export function createDashboardHandler(
       res.end(JSON.stringify({ error: 'Method Not Allowed' }));
       return;
     }
-
-    const url = new URL(req.url ?? '/', 'http://localhost');
-    const pathname = url.pathname;
 
     if (pathname === '/') {
       res.statusCode = 302;
@@ -123,6 +148,7 @@ export function createDashboardHandler(
           cronSchedules: deps.config.cronSchedules,
           timezone: deps.config.timezone,
         },
+        youtubeSync: getYouTubeStatsSyncStatus(deps.repo),
         ...metrics,
       };
 

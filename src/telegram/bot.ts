@@ -37,6 +37,7 @@ export interface TelegramBotDeps {
   > &
     Partial<Pick<PipelineOrchestrator, 'animateHookAndResubmit'>>;
   scheduler: Pick<PipelineScheduler, 'pause' | 'resume' | 'isPaused'>;
+  syncYouTubeStats?: () => Promise<unknown>;
   bot?: Bot;
 }
 
@@ -199,6 +200,7 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: 'comandos', description: 'Lista todos os comandos disponíveis' },
   { command: 'gerar', description: 'Gera um Short manual (opcional: categoria)' },
   { command: 'status', description: 'Fila pendente, publicados, falhas e agendador' },
+  { command: 'views', description: 'Ranking de views dos vídeos (maior para menor)' },
   { command: 'custos', description: 'Resumo de custos em US$ e R$ e câmbio' },
   { command: 'config', description: 'Modelos ativos, 2.5D, cron e limites' },
   { command: 'pausar', description: 'Pausa os agendamentos automáticos' },
@@ -212,6 +214,7 @@ function getHelpText(): string {
     '• /comandos (ou /ajuda, /help) — lista todos os comandos disponíveis',
     '• /gerar [categoria] — inicia geração manual (financas, tecnologia, ciencia, historia)',
     '• /status — mostra fila pendente, falhas, publicados e estado do agendador',
+    '• /views (ou /ranking) — ranking de views dos vídeos publicados (maior → menor)',
     '• /custos — resumo de gastos em US$ e R$, câmbio atual e tabela fal.ai',
     '• /config — exibe modelos padrão, 2.5D, 2 estágios, horários cron e limites',
     '• /pausar — pausa os agendamentos automáticos',
@@ -231,7 +234,7 @@ function wasOwnerNotified(err: unknown): boolean {
 }
 
 export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
-  const { config, repo, store, orchestrator, scheduler } = deps;
+  const { config, repo, store, orchestrator, scheduler, syncYouTubeStats } = deps;
   const bot = deps.bot ?? new Bot(config.telegramBotToken);
   const ownerChatId = String(config.telegramOwnerChatId);
 
@@ -303,6 +306,63 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
     ];
 
     await ctx.reply(lines.join('\n'));
+  });
+
+  bot.command(['views', 'ranking'], async (ctx) => {
+    if (syncYouTubeStats) {
+      try {
+        await syncYouTubeStats();
+      } catch {
+        // Fall back silently to latest cached YouTube stats in SQLite
+      }
+    }
+
+    const videos = repo.listPublishedVideoViews();
+    if (videos.length === 0) {
+      await ctx.reply('📈 Nenhum vídeo publicado registrado ainda.');
+      return;
+    }
+
+    const formatInt = (n: number): string => new Intl.NumberFormat('pt-BR').format(n);
+    const totalViews = videos.reduce((acc, v) => acc + (v.viewCount ?? 0), 0);
+    const totalLikes = videos.reduce((acc, v) => acc + (v.likeCount ?? 0), 0);
+
+    const header = '<b>📈 Ranking de Views (maior → menor)</b>\n';
+    const footer = `\n<b>Total:</b> ${formatInt(totalViews)} views • ${formatInt(totalLikes)} 👍 em ${videos.length} vídeo${videos.length > 1 ? 's' : ''}`;
+    const maxBodyLen = TELEGRAM_MESSAGE_LIMIT - header.length - footer.length - 48;
+
+    const itemLines: string[] = [];
+    let bodyLen = 0;
+    let omitted = 0;
+
+    for (let i = 0; i < videos.length; i += 1) {
+      const v = videos[i]!;
+      const rank = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `${i + 1}.`;
+      const safeTitle = escapeHtml(truncateText(v.title, 70));
+      const titlePart = isHttpUrl(v.youtubeUrl)
+        ? `<a href="${escapeHtml(v.youtubeUrl)}">${safeTitle}</a>`
+        : safeTitle;
+      const metricsPart =
+        v.viewCount !== null
+          ? `<b>${formatInt(v.viewCount)}</b> views${v.likeCount !== null ? ` • ${formatInt(v.likeCount)} 👍` : ''}`
+          : '<i>sem sync</i>';
+      const line = `${rank} ${titlePart} — ${metricsPart}`;
+      if (bodyLen + line.length + 1 > maxBodyLen) {
+        omitted = videos.length - i;
+        break;
+      }
+      itemLines.push(line);
+      bodyLen += line.length + 1;
+    }
+
+    if (omitted > 0) {
+      itemLines.push(`<i>… e mais ${omitted} vídeo${omitted > 1 ? 's' : ''} (veja todos no dashboard)</i>`);
+    }
+
+    await ctx.reply(`${header}\n${itemLines.join('\n')}\n${footer}`, {
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+    });
   });
 
   bot.command('custos', async (ctx) => {

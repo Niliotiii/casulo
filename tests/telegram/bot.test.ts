@@ -715,11 +715,81 @@ describe('Telegram bot, webhook security, and HTTP entrypoint', () => {
       expect(helpText).toContain('/comandos');
       expect(helpText).toContain('/gerar');
       expect(helpText).toContain('/status');
+      expect(helpText).toContain('/views');
       expect(helpText).toContain('/custos');
       expect(helpText).toContain('/config');
       expect(helpText).toContain('/pausar');
       expect(helpText).toContain('/retomar');
     }
+
+    // /views when empty
+    await h.controller.bot.handleUpdate(textUpdate(60, OWNER_CHAT_ID, '/views'));
+    const emptyViewsText = String(h.apiCalls[h.apiCalls.length - 1].payload.text);
+    expect(emptyViewsText).toContain('Nenhum vídeo publicado');
+
+    // Populate published videos with different view counts and verify descending order
+    h.repo.createRun({ id: 'r_low', slotKey: 'sv1', status: 'PUBLISHED', category: 'ciencia' });
+    h.repo.createRun({ id: 'r_top', slotKey: 'sv2', status: 'PUBLISHED', category: 'historia' });
+    h.repo.createRun({ id: 'r_nosync', slotKey: 'sv3', status: 'PUBLISHED', category: 'financas' });
+    h.repo.recordPublished({
+      runId: 'r_low',
+      category: 'ciencia',
+      topic: 'T1',
+      hookFormula: 'E se...',
+      youtubeVideoId: 'vid_low',
+      youtubeUrl: 'https://youtube.com/shorts/vid_low',
+      title: 'Video Menor',
+      publishedAt: '2026-12-24T10:00:00.000Z',
+    });
+    h.repo.recordPublished({
+      runId: 'r_top',
+      category: 'historia',
+      topic: 'T2',
+      hookFormula: 'E se...',
+      youtubeVideoId: 'vid_top',
+      youtubeUrl: 'https://youtube.com/shorts/vid_top',
+      title: 'Video Campeao',
+      publishedAt: '2026-12-24T11:00:00.000Z',
+    });
+    h.repo.recordPublished({
+      runId: 'r_nosync',
+      category: 'financas',
+      topic: 'T3',
+      hookFormula: 'E se...',
+      youtubeVideoId: 'vid_nosync',
+      youtubeUrl: 'https://youtube.com/shorts/vid_nosync',
+      title: 'Video Sem Sync',
+      publishedAt: '2026-12-24T12:00:00.000Z',
+    });
+    h.repo.upsertYouTubeVideoStats([
+      {
+        youtubeVideoId: 'vid_low',
+        runId: 'r_low',
+        viewCount: 320,
+        likeCount: 12,
+        commentCount: 1,
+        syncedAt: '2026-12-24T18:00:00.000Z',
+      },
+      {
+        youtubeVideoId: 'vid_top',
+        runId: 'r_top',
+        viewCount: 1450,
+        likeCount: 40,
+        commentCount: 5,
+        syncedAt: '2026-12-24T18:00:00.000Z',
+      },
+    ]);
+
+    await h.controller.bot.handleUpdate(textUpdate(61, OWNER_CHAT_ID, '/views'));
+    const viewsText = String(h.apiCalls[h.apiCalls.length - 1].payload.text);
+    expect(viewsText).toContain('Ranking de Views');
+    const idxTop = viewsText.indexOf('Video Campeao');
+    const idxLow = viewsText.indexOf('Video Menor');
+    const idxNoSync = viewsText.indexOf('Video Sem Sync');
+    expect(idxTop).toBeGreaterThan(-1);
+    expect(idxLow).toBeGreaterThan(idxTop);
+    expect(idxNoSync).toBeGreaterThan(idxLow);
+    expect(viewsText).toContain('sem sync');
   });
 
   it('does not send duplicate error replies when orchestrator already notified the owner', async () => {

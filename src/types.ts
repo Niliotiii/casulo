@@ -140,6 +140,19 @@ export interface PublishedRecord {
   publishedAt: string;
 }
 
+export interface PublishedVideoViewsRow {
+  runId: string;
+  youtubeVideoId: string;
+  youtubeUrl: string;
+  title: string;
+  category: Category;
+  publishedAt: string;
+  viewCount: number | null;
+  likeCount: number | null;
+  commentCount: number | null;
+  syncedAt: string | null;
+}
+
 export const COST_STAGES = [
   'pesquisa',
   'roteiro',

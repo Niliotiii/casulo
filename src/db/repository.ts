@@ -15,6 +15,7 @@ import {
   type DashboardVideoBreakdownItem,
   type DashboardVideoRow,
   type PublishedRecord,
+  type PublishedVideoViewsRow,
   type RecordCostEventInput,
   type RevisionPlan,
   type RunOverrides,
@@ -780,6 +781,59 @@ export class CasuloRepository {
       youtubeUrl: row.youtube_url,
       title: row.title,
       publishedAt: row.published_at,
+    }));
+  }
+
+  listPublishedVideoViews(): PublishedVideoViewsRow[] {
+    const rows = this.db
+      .prepare(
+        `
+        SELECT
+          p.run_id,
+          p.youtube_video_id,
+          p.youtube_url,
+          p.title,
+          p.category,
+          p.published_at,
+          s.view_count,
+          s.like_count,
+          s.comment_count,
+          s.synced_at
+        FROM published_history p
+        LEFT JOIN youtube_video_stats s ON s.youtube_video_id = p.youtube_video_id
+        ORDER BY
+          CASE WHEN s.view_count IS NULL THEN 1 ELSE 0 END ASC,
+          s.view_count DESC,
+          p.published_at DESC
+        `,
+      )
+      .all() as Array<{
+      run_id: string;
+      youtube_video_id: string;
+      youtube_url: string;
+      title: string;
+      category: Category;
+      published_at: string;
+      view_count: number | null;
+      like_count: number | null;
+      comment_count: number | null;
+      synced_at: string | null;
+    }>;
+
+    return rows.map((row) => ({
+      runId: row.run_id,
+      youtubeVideoId: row.youtube_video_id,
+      youtubeUrl: row.youtube_url,
+      title: row.title,
+      category: row.category,
+      publishedAt: row.published_at,
+      viewCount: row.view_count !== null && row.view_count !== undefined ? Number(row.view_count) : null,
+      likeCount: row.like_count !== null && row.like_count !== undefined ? Number(row.like_count) : null,
+      commentCount:
+        row.comment_count !== null && row.comment_count !== undefined
+          ? Number(row.comment_count)
+          : null,
+      syncedAt: row.synced_at ?? null,
     }));
   }
 

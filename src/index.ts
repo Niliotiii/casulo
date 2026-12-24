@@ -223,6 +223,7 @@ async function bootstrap(): Promise<void> {
     store,
     orchestrator,
     scheduler,
+    syncYouTubeStats: runYouTubeStatsSync,
   });
   telegramRef.current = telegram;
 

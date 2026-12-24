@@ -34,7 +34,8 @@ const VALID_STATUS_FILTERS = new Set<string>([
 
 export interface DashboardHandlerDeps {
   repo: Pick<CasuloRepository, 'getDashboardMetrics' | 'getSetting'>;
-  config: Pick<AppConfig, 'cronSchedules' | 'timezone' | 'falVideoModel'>;
+  config: Pick<AppConfig, 'cronSchedules' | 'timezone' | 'falVideoModel'> &
+    Partial<Pick<AppConfig, 'falVideoResolution' | 'falVideoDurationSec' | 'maxHybridAiScenes'>>;
   scheduler: Pick<PipelineScheduler, 'isPaused'>;
   syncYouTubeStats?: () => Promise<YouTubeStatsSyncStatus>;
 }
@@ -127,7 +128,17 @@ export function createDashboardHandler(
         timezone: deps.config.timezone,
       });
       const snap = getActivePricingSnapshot();
-      const activeFalClip5sUsd = estimateFalVideoCostUsd(deps.config.falVideoModel, 5);
+      const activeFalClip5sUsd = estimateFalVideoCostUsd(
+        deps.config.falVideoModel,
+        5,
+        deps.config.falVideoResolution,
+      );
+      const activeFalDurationSec = deps.config.falVideoDurationSec ?? 5;
+      const activeFalClipUsd = estimateFalVideoCostUsd(
+        deps.config.falVideoModel,
+        activeFalDurationSec,
+        deps.config.falVideoResolution,
+      );
 
       const payload = {
         generatedAt: new Date().toISOString(),
@@ -141,7 +152,11 @@ export function createDashboardHandler(
           fxSource: snap.fxSource,
           updatedAt: snap.updatedAt,
           activeFalModel: deps.config.falVideoModel,
+          activeFalResolution: deps.config.falVideoResolution ?? null,
+          activeFalDurationSec,
+          activeFalClipUsd,
           activeFalClip5sUsd,
+          maxHybridAiScenes: deps.config.maxHybridAiScenes ?? null,
         },
         scheduler: {
           paused: deps.scheduler.isPaused(),

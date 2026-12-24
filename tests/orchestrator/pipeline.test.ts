@@ -977,9 +977,12 @@ describe('PipelineOrchestrator', () => {
     const sceneCalls = h.calls.filter((c) => c.name === 'generate_scene_visual');
     expect(sceneCalls).toHaveLength(5);
     expect(sceneCalls[0]?.args.animateAi).toBe(true);
+    expect(sceneCalls[0]?.args.durationSec).toBe(3.5);
     expect(sceneCalls[0]?.args.motionPrompt).toBe('fast push-in');
     expect(sceneCalls[1]?.args.animateAi).toBeUndefined();
+    expect(sceneCalls[1]?.args.durationSec).toBe(4);
     expect(sceneCalls[2]?.args.animateAi).toBe(true);
+    expect(sceneCalls[2]?.args.durationSec).toBe(3.5);
     // Capped at 2 even though scenes 4 and 5 also requested animateWithAi
     expect(sceneCalls[3]?.args.animateAi).toBeUndefined();
     expect(sceneCalls[4]?.args.animateAi).toBeUndefined();

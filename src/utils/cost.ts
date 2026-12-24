@@ -25,6 +25,11 @@ export interface PricingSnapshot {
 
 export const DEFAULT_FAL_MODEL_PRICES: Record<string, FalModelPrice> = {
   'minimax/h3-max/image-to-video': { unitPrice: 0.05, unit: 'seconds' },
+  'minimax/h3-max-turbo/image-to-video': { unitPrice: 0.025, unit: 'seconds' },
+  'minimax/h3-max-turbo/text-to-video': { unitPrice: 0.025, unit: 'seconds' },
+  'alibaba/happy-wan/image-to-video': { unitPrice: 0.025, unit: 'seconds' },
+  'google/gemini-omni-flash/v1.2/image-to-video': { unitPrice: 0.0273, unit: 'seconds' },
+  'fal-ai/kling-video/v2.5-turbo/standard/image-to-video': { unitPrice: 0.042, unit: 'seconds' },
   'fal-ai/kling-video/v2.1/standard/image-to-video': { unitPrice: 0.056, unit: 'seconds' },
   'fal-ai/ltx-video/image-to-video': { unitPrice: 0.02, unit: 'videos' },
 };
@@ -87,17 +92,77 @@ export function estimateImageCostUsd(model?: string, count = 1): number {
   return estimateCostUsd(isHigherTier ? 'nano_banana_hd' : 'nano_banana_1k', count);
 }
 
-export function estimateFalVideoCostUsd(model?: string, durationSec = 5): number {
+export function getFalResolutionMultiplier(model?: string, resolution?: string): number {
+  if (!model || !resolution) {
+    return 1;
+  }
+  const normalizedRes = resolution.trim().toUpperCase();
+  if (/h3-max/i.test(model)) {
+    // MiniMax H3 Max & H3 Max Turbo pricing tiers relative to 480P base:
+    // H3 Max: 480P=$0.05/s (1.0x), 768P=$0.08/s (1.6x), 1080P=$0.16/s (3.2x)
+    // H3 Max Turbo: 480P=$0.025/s (1.0x), 768P=$0.04/s (1.6x), 1080P=$0.08/s (3.2x)
+    if (normalizedRes === '768P' || normalizedRes === '720P') {
+      return 1.6;
+    }
+    if (normalizedRes === '1080P') {
+      return 3.2;
+    }
+    return 1;
+  }
+  if (/happy-wan/i.test(model)) {
+    if (normalizedRes === '720P' || normalizedRes === '768P') {
+      return 2;
+    }
+    if (normalizedRes === '1080P') {
+      return 4;
+    }
+    return 1;
+  }
+  return 1;
+}
+
+export function resolveFalBilledDurationSec(
+  model?: string,
+  requestedDurationSec?: number,
+  defaultDurationSec = 5,
+): number {
+  const safeDefault =
+    Number.isFinite(defaultDurationSec) && defaultDurationSec > 0 ? defaultDurationSec : 5;
+  const candidate =
+    requestedDurationSec !== undefined &&
+    Number.isFinite(requestedDurationSec) &&
+    requestedDurationSec > 0
+      ? requestedDurationSec
+      : safeDefault;
+
+  if (model && /kling/i.test(model)) {
+    return candidate >= 8 ? 10 : 5;
+  }
+  if (model && /h3-max/i.test(model)) {
+    return Number(Math.min(15, Math.max(1, candidate)).toFixed(2));
+  }
+  if (model && /happy-wan/i.test(model)) {
+    return Math.round(Math.min(15, Math.max(2, candidate)));
+  }
+  return Number(candidate.toFixed(2));
+}
+
+export function estimateFalVideoCostUsd(
+  model?: string,
+  durationSec = 5,
+  resolution?: string,
+): number {
   const safeDuration = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 5;
   const key = model?.trim();
   if (key) {
     const entry = activePricingSnapshot.falModels[key];
     if (entry && Number.isFinite(entry.unitPrice) && entry.unitPrice >= 0) {
+      const multiplier = getFalResolutionMultiplier(key, resolution);
       const unit = entry.unit.toLowerCase();
       if (unit.startsWith('second')) {
-        return Number((entry.unitPrice * safeDuration).toFixed(6));
+        return Number((entry.unitPrice * multiplier * safeDuration).toFixed(6));
       }
-      return Number(entry.unitPrice.toFixed(6));
+      return Number((entry.unitPrice * multiplier).toFixed(6));
     }
   }
   return estimateCostUsd('fal_video_clip', 1);

@@ -122,7 +122,7 @@ function buildScriptPrompt(params: {
     '  * ZERO texto, ZERO letras, ZERO números, ZERO placas escritas e ZERO calendários/telas com palavras dentro da imagem (represente ideias visualmente sem escrita).',
     '  * ZERO render 3D, ZERO brilho neon roxo/laranja artificial, ZERO partículas flutuantes, ZERO gradiente airbrushed e ZERO textura granulada.',
     '- Varie os enquadramentos entre cenas (medium shot, expressive close-up, clean wide shot, over-the-shoulder, simple visual gag).',
-    '- Marque animateWithAi: true APENAS nas 2 ou 3 cenas de maior impacto (cena 1 de gancho + 1 ou 2 cenas de clímax/ação) e dê durationSec: 5 para cada cena animada (aproveitando o clipe inteiro de 5s sem cortar no meio!), preenchendo motionPrompt em inglês curto e concreto descrevendo o movimento 2D (ex.: "smooth 2D cartoon animation, character reacts with wide eyes and papers fly upward while camera gently pushes in"). Nas demais cenas estáticas, deixe animateWithAi: false com durationSec entre 3.5 e 4.5.',
+    '- Marque animateWithAi: true APENAS na cena 1 (gancho inicial de máximo impacto) com durationSec: 4.5 (ou no máximo 2 cenas se houver um clímax visual indispensável), preenchendo motionPrompt em inglês curto e concreto descrevendo o movimento 2D (ex.: "smooth 2D cartoon animation, character reacts with wide eyes and papers fly upward while camera gently pushes in"). Nas demais cenas estáticas, deixe animateWithAi: false com durationSec entre 3.5 e 4.5.',
     '- cameraMotion deve ser variado entre: zoom_in, zoom_out, pan_left, pan_right, diagonal_drift.',
     '- musicMood deve ser um de: suspense, science, finance, history, neutral.',
     '- factCheckNotes deve listar os dados/fontes do dossiê efetivamente citados.',

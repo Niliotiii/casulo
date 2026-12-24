@@ -258,7 +258,11 @@ export function createDepsFromEnv(env: NodeJS.ProcessEnv = process.env): {
     refreshToken: config.youtubeRefreshToken,
   });
   const videoAnimator = config.falApiKey
-    ? new FalVideoAnimator(config.falApiKey, { defaultModel: config.falVideoModel })
+    ? new FalVideoAnimator(config.falApiKey, {
+        defaultModel: config.falVideoModel,
+        defaultResolution: config.falVideoResolution,
+        defaultDurationSec: config.falVideoDurationSec,
+      })
     : null;
 
   const deps: McpToolDeps = {

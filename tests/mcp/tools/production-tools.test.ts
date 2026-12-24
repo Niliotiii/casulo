@@ -410,4 +410,44 @@ describe('MCP production tools (narration, scene visual, render)', () => {
       }),
     ]);
   });
+
+  it('bills fractional duration and resolution tier accurately for MiniMax H3 Max Turbo', async () => {
+    const dir = createTempDir('casulo-h3-cost-');
+    const repo = new CasuloRepository(openDatabase(':memory:'));
+    const store = new ArtifactStore(dir);
+
+    const gemini = {
+      defaultImageModel: 'gemini-2.5-flash-image',
+      generateImage1k: vi.fn().mockResolvedValue(Buffer.from('png-hook')),
+    };
+    const videoAnimator = {
+      name: 'fal-video',
+      defaultModel: 'minimax/h3-max-turbo/image-to-video',
+      defaultResolution: '768P' as const,
+      defaultDurationSec: 3.5,
+      animateImage: vi.fn().mockResolvedValue(Buffer.from('mp4-hook')),
+    };
+
+    const res = await generateSceneVisual(
+      { repo, store, gemini: gemini as never, videoAnimator },
+      {
+        runId: 'run-h3-turbo',
+        sceneIndex: 1,
+        visualPrompt: 'Cartoon pilot in cockpit',
+        animateAi: true,
+        durationSec: 3.5,
+      },
+    );
+
+    expect(res.estimatedCostUsd).toBeCloseTo(0.039 + 0.14, 6);
+    const events = repo.listCostEventsForRun('run-h3-turbo');
+    expect(events).toEqual([
+      expect.objectContaining({ stage: 'imagens', amountUsd: 0.039 }),
+      expect.objectContaining({
+        stage: 'animacao_ia',
+        model: 'minimax/h3-max-turbo/image-to-video',
+        amountUsd: 0.14,
+      }),
+    ]);
+  });
 });

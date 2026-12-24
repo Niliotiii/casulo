@@ -4,7 +4,11 @@ import type { CasuloRepository } from '../../db/repository.js';
 import type { ArtifactStore } from '../../storage/artifacts.js';
 import type { GeminiProvider } from '../../providers/gemini.js';
 import type { VideoAnimator } from '../../providers/fal-video.js';
-import { estimateFalVideoCostUsd, estimateImageCostUsd } from '../../utils/cost.js';
+import {
+  estimateFalVideoCostUsd,
+  estimateImageCostUsd,
+  resolveFalBilledDurationSec,
+} from '../../utils/cost.js';
 import { ensureRunRecord } from './ensure-run.js';
 
 export const generateSceneVisualInputSchema = z.object({
@@ -79,8 +83,11 @@ export async function generateSceneVisual(
 
   if (input.animateAi) {
     const resolvedVideoModel = input.videoModel ?? deps.videoAnimator!.defaultModel;
-    const billedDurationSec =
-      input.durationSec !== undefined && input.durationSec >= 8 ? 10 : 5;
+    const billedDurationSec = resolveFalBilledDurationSec(
+      resolvedVideoModel,
+      input.durationSec,
+      deps.videoAnimator!.defaultDurationSec,
+    );
     const videoBuffer = await deps.videoAnimator!.animateImage({
       imagePath,
       prompt: input.motionPrompt?.trim() || input.visualPrompt,
@@ -92,7 +99,11 @@ export async function generateSceneVisual(
     await fs.promises.writeFile(videoPath, videoBuffer);
 
     const videoModelLabel = resolvedVideoModel ?? deps.videoAnimator!.name;
-    const videoCostUsd = estimateFalVideoCostUsd(videoModelLabel, billedDurationSec);
+    const videoCostUsd = estimateFalVideoCostUsd(
+      videoModelLabel,
+      billedDurationSec,
+      deps.videoAnimator!.defaultResolution,
+    );
     estimatedCostUsd = Number((imageCostUsd + videoCostUsd).toFixed(6));
     deps.repo.recordCostEvent({
       runId: input.runId,

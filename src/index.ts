@@ -144,7 +144,11 @@ async function bootstrap(): Promise<void> {
     refreshToken: config.youtubeRefreshToken,
   });
   const videoAnimator = config.falApiKey
-    ? new FalVideoAnimator(config.falApiKey, { defaultModel: config.falVideoModel })
+    ? new FalVideoAnimator(config.falApiKey, {
+        defaultModel: config.falVideoModel,
+        defaultResolution: config.falVideoResolution,
+        defaultDurationSec: config.falVideoDurationSec,
+      })
     : null;
 
   // Late-bound reference breaks the circular dependency between MCP tools / orchestrator and TelegramController.

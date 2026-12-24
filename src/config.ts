@@ -57,7 +57,15 @@ const envSchema = z.object({
   FAL_API_KEY: optionalString(),
   FAL_VIDEO_MODEL: z.preprocess(
     emptyToUndefined,
-    z.string().min(1).default('fal-ai/kling-video/v2.1/standard/image-to-video'),
+    z.string().min(1).default('minimax/h3-max-turbo/image-to-video'),
+  ),
+  FAL_VIDEO_RESOLUTION: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() !== '' ? value.trim().toUpperCase() : undefined),
+    z.enum(['480P', '768P', '1080P']).default('768P'),
+  ),
+  FAL_VIDEO_DURATION_SEC: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().min(1).max(15).default(3.5),
   ),
   TELEGRAM_BOT_TOKEN: z.string().min(1, 'TELEGRAM_BOT_TOKEN is required'),
   TELEGRAM_OWNER_CHAT_ID: z.string().min(1, 'TELEGRAM_OWNER_CHAT_ID is required'),
@@ -94,7 +102,7 @@ const envSchema = z.object({
   HYBRID_AI_VIDEO_ENABLED: parseBooleanEnv(true),
   MAX_HYBRID_AI_SCENES: z.preprocess(
     emptyToUndefined,
-    z.coerce.number().int().nonnegative().max(10).default(3),
+    z.coerce.number().int().nonnegative().max(10).default(1),
   ),
 });
 
@@ -103,6 +111,8 @@ export interface AppConfig {
   groqApiKey?: string;
   falApiKey?: string;
   falVideoModel: string;
+  falVideoResolution: '480P' | '768P' | '1080P';
+  falVideoDurationSec: number;
   telegramBotToken: string;
   telegramOwnerChatId: string;
   telegramMode: 'polling' | 'webhook';
@@ -137,6 +147,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     groqApiKey: parsed.GROQ_API_KEY,
     falApiKey: parsed.FAL_API_KEY,
     falVideoModel: parsed.FAL_VIDEO_MODEL,
+    falVideoResolution: parsed.FAL_VIDEO_RESOLUTION,
+    falVideoDurationSec: parsed.FAL_VIDEO_DURATION_SEC,
     telegramBotToken: parsed.TELEGRAM_BOT_TOKEN,
     telegramOwnerChatId: parsed.TELEGRAM_OWNER_CHAT_ID,
     telegramMode: parsed.TELEGRAM_MODE,

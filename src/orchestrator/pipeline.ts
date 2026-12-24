@@ -812,7 +812,7 @@ export class PipelineOrchestrator {
           visualPrompt: scene.visualPrompt,
           ...(scene.motionPrompt ? { motionPrompt: scene.motionPrompt } : {}),
           aspectRatio: '9:16',
-          durationSec: scene.durationSec,
+          durationSec: animateAi ? this.deps.config.falVideoDurationSec : scene.durationSec,
           ...(overrides.imageModel ? { imageModel: overrides.imageModel } : {}),
           ...(animateAi !== undefined ? { animateAi } : {}),
           ...(overrides.videoModel ? { videoModel: overrides.videoModel } : {}),

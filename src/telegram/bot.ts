@@ -288,11 +288,13 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
   bot.command('custos', async (ctx) => {
     const summary = repo.getCostSummary();
     const snap = getActivePricingSnapshot();
+    const clipDur = config.falVideoDurationSec ?? 3.5;
+    const clipRes = config.falVideoResolution ?? '768P';
     const activeFalPrice = snap.falModels[config.falVideoModel];
-    const fal5sCost = estimateFalVideoCostUsd(config.falVideoModel, 5);
+    const falClipCost = estimateFalVideoCostUsd(config.falVideoModel, clipDur, clipRes);
     const falUnitInfo = activeFalPrice
-      ? `$${activeFalPrice.unitPrice.toFixed(3)}/${activeFalPrice.unit} (~${formatUsdAndBrl(fal5sCost)} p/ 5s)`
-      : formatUsdAndBrl(fal5sCost);
+      ? `${clipRes} / ${clipDur}s (~${formatUsdAndBrl(falClipCost)} por cena)`
+      : formatUsdAndBrl(falClipCost);
 
     const lines = [
       '💰 Resumo de custos (estimativa)',
@@ -310,7 +312,9 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
 
   bot.command('config', async (ctx) => {
     const snap = getActivePricingSnapshot();
-    const fal5sCost = estimateFalVideoCostUsd(config.falVideoModel, 5);
+    const clipDur = config.falVideoDurationSec ?? 3.5;
+    const clipRes = config.falVideoResolution ?? '768P';
+    const falClipCost = estimateFalVideoCostUsd(config.falVideoModel, clipDur, clipRes);
     const lines = [
       '⚙️ Configuração atual',
       `LLM padrão: ${config.defaultLlmModel}`,
@@ -323,7 +327,7 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
       `Retenção de artefatos: ${config.retentionDays} dias`,
       `Modo Telegram: ${config.telegramMode}`,
       `Groq Whisper: ${config.groqApiKey ? 'ativo' : 'fallback proporcional'}`,
-      `fal.ai (vídeo IA): ${config.falApiKey ? `${config.falVideoModel} (~${formatUsdAndBrl(fal5sCost)} p/ 5s)` : 'não configurado'}`,
+      `fal.ai (vídeo IA): ${config.falApiKey ? `${config.falVideoModel} (${clipRes}, ${clipDur}s, máx ${config.maxHybridAiScenes} cena/vídeo, ~${formatUsdAndBrl(falClipCost)}/cena)` : 'não configurado'}`,
       `Câmbio USD/BRL: R$ ${snap.usdToBrl.toFixed(4).replace('.', ',')} (${snap.fxSource}, atualizado ${snap.updatedAt.slice(0, 10)})`,
     ];
 

@@ -9,6 +9,7 @@ import {
   formatUsdAndBrl,
   getActivePricingSnapshot,
   resetPricingSnapshot,
+  resolveFalBilledDurationSec,
   setActivePricingSnapshot,
 } from '../../src/utils/cost.js';
 import {
@@ -27,12 +28,24 @@ describe('cost calculations & daily pricing sync', () => {
     expect(estimateImageCostUsd('gemini-nano-banana-3', 2)).toBe(0.156);
     expect(estimateImageCostUsd('gemini-3.1-flash-image-preview', 1)).toBe(0.078);
 
-    // Defaults: MiniMax H3 Max = $0.05/s, Kling 2.1 Standard = $0.056/s, LTX = $0.02/video
+    // Defaults: MiniMax H3 Max = $0.05/s (480P), 768P = $0.08/s, 1080P = $0.16/s
     expect(estimateFalVideoCostUsd('minimax/h3-max/image-to-video', 5)).toBe(0.25);
+    expect(estimateFalVideoCostUsd('minimax/h3-max/image-to-video', 5, '480P')).toBe(0.25);
+    expect(estimateFalVideoCostUsd('minimax/h3-max/image-to-video', 5, '768P')).toBe(0.4);
+    expect(estimateFalVideoCostUsd('minimax/h3-max/image-to-video', 5, '1080P')).toBe(0.8);
+    // H3 Max Turbo = $0.025/s (480P), $0.04/s (768P), $0.08/s (1080P)
+    expect(estimateFalVideoCostUsd('minimax/h3-max-turbo/image-to-video', 3.5, '480P')).toBe(0.0875);
+    expect(estimateFalVideoCostUsd('minimax/h3-max-turbo/image-to-video', 3.5, '768P')).toBe(0.14);
+    expect(estimateFalVideoCostUsd('minimax/h3-max-turbo/image-to-video', 3.5, '1080P')).toBe(0.28);
     expect(estimateFalVideoCostUsd('fal-ai/kling-video/v2.1/standard/image-to-video', 5)).toBe(0.28);
     expect(estimateFalVideoCostUsd('fal-ai/ltx-video/image-to-video', 5)).toBe(0.02);
     // Unknown model falls back to COST_TABLE_USD.fal_video_clip ($0.15)
     expect(estimateFalVideoCostUsd('unknown/model', 5)).toBe(0.15);
+
+    expect(resolveFalBilledDurationSec('minimax/h3-max-turbo/image-to-video', 3.5)).toBe(3.5);
+    expect(resolveFalBilledDurationSec('fal-ai/kling-video/v2.1/standard/image-to-video', 3.5)).toBe(5);
+    expect(resolveFalBilledDurationSec('fal-ai/kling-video/v2.1/standard/image-to-video', 9)).toBe(10);
+    expect(resolveFalBilledDurationSec('alibaba/happy-wan/image-to-video', 3.5)).toBe(4);
   });
 
   it('formats USD and BRL using active exchange rate', () => {

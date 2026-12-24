@@ -808,8 +808,12 @@ export function renderDashboardHtml(): string {
       document.getElementById('badge-fx').textContent =
         'USD/BRL: R$ ' + Number(data.pricing.usdToBrl).toFixed(4).replace('.', ',') + ' (' + data.pricing.fxSource + ')';
 
+      const clipUsd = data.pricing.activeFalClipUsd != null ? data.pricing.activeFalClipUsd : data.pricing.activeFalClip5sUsd;
+      const clipDur = data.pricing.activeFalDurationSec != null ? data.pricing.activeFalDurationSec : 5;
+      const clipResPart = data.pricing.activeFalResolution ? data.pricing.activeFalResolution + ' • ' : '';
+      const clipMaxPart = data.pricing.maxHybridAiScenes != null ? ' • máx ' + data.pricing.maxHybridAiScenes + '/vídeo' : '';
       document.getElementById('badge-fal').textContent =
-        'Vídeo IA: ' + data.pricing.activeFalModel + ' (~' + fmtBrl(data.pricing.activeFalClip5sUsd, data.pricing.usdToBrl) + ' / ' + fmtUsd(data.pricing.activeFalClip5sUsd) + ' p/ 5s)';
+        'Vídeo IA: ' + data.pricing.activeFalModel + ' (' + clipResPart + clipDur + 's' + clipMaxPart + ' • ~' + fmtBrl(clipUsd, data.pricing.usdToBrl) + ' / ' + fmtUsd(clipUsd) + ')';
 
       document.getElementById('subtitle').textContent =
         'Horários: ' + data.scheduler.cronSchedules.join(', ') + ' (' + data.scheduler.timezone + ') • Preços atualizados em ' + fmtDateShort(data.pricing.updatedAt);

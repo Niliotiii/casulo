@@ -6,21 +6,28 @@ import { withRetry } from '../utils/retry.js';
 const FAL_QUEUE_BASE_URL = 'https://queue.fal.run';
 const DEFAULT_FAL_MODEL = 'fal-ai/kling-video/v2.1/standard/image-to-video';
 
+export type FalVideoResolution = '480P' | '768P' | '1080P';
+
 export interface AnimateImageInput {
   imagePath: string;
   prompt: string;
   durationSec?: number;
+  resolution?: FalVideoResolution;
   model?: string;
 }
 
 export interface VideoAnimator {
   readonly name: string;
   readonly defaultModel?: string;
+  readonly defaultResolution?: FalVideoResolution;
+  readonly defaultDurationSec?: number;
   animateImage(input: AnimateImageInput): Promise<Buffer>;
 }
 
 export interface FalVideoAnimatorOptions {
   defaultModel?: string;
+  defaultResolution?: FalVideoResolution;
+  defaultDurationSec?: number;
   pollIntervalMs?: number;
   maxWaitMs?: number;
   fetchImpl?: typeof fetch;
@@ -81,6 +88,8 @@ function sleep(ms: number): Promise<void> {
 export class FalVideoAnimator implements VideoAnimator {
   readonly name = 'fal-video';
   readonly defaultModel: string;
+  readonly defaultResolution: FalVideoResolution;
+  readonly defaultDurationSec: number;
   private readonly apiKey: string;
   private readonly pollIntervalMs: number;
   private readonly maxWaitMs: number;
@@ -89,6 +98,13 @@ export class FalVideoAnimator implements VideoAnimator {
   constructor(apiKey?: string, opts: FalVideoAnimatorOptions = {}) {
     this.apiKey = apiKey?.trim() ?? '';
     this.defaultModel = opts.defaultModel ?? DEFAULT_FAL_MODEL;
+    this.defaultResolution = opts.defaultResolution ?? '768P';
+    this.defaultDurationSec =
+      opts.defaultDurationSec !== undefined &&
+      Number.isFinite(opts.defaultDurationSec) &&
+      opts.defaultDurationSec > 0
+        ? opts.defaultDurationSec
+        : 3.5;
     this.pollIntervalMs = opts.pollIntervalMs ?? 2_500;
     this.maxWaitMs = opts.maxWaitMs ?? 240_000;
     this.fetchImpl = opts.fetchImpl ?? fetch;
@@ -129,18 +145,32 @@ export class FalVideoAnimator implements VideoAnimator {
 
     const isKling = /kling/i.test(model);
     const isH3Max = /h3-max/i.test(model);
+    const isHappyWan = /happy-wan/i.test(model);
+    const effectiveResolution = input.resolution ?? this.defaultResolution;
+    const rawDuration =
+      input.durationSec !== undefined && Number.isFinite(input.durationSec) && input.durationSec > 0
+        ? input.durationSec
+        : this.defaultDurationSec;
     const payload: Record<string, unknown> = {
       prompt: input.prompt,
       image_url: imageUrl,
     };
     if (isKling) {
-      payload.duration = input.durationSec !== undefined && input.durationSec >= 8 ? '10' : '5';
+      payload.duration = rawDuration >= 8 ? '10' : '5';
       payload.aspect_ratio = '9:16';
       payload.negative_prompt = 'blur, distort, low quality, text, watermark, morphing faces';
       payload.cfg_scale = 0.5;
     } else if (isH3Max) {
-      payload.resolution = '768P';
-      payload.duration = 5;
+      payload.resolution = effectiveResolution;
+      payload.duration = Number(Math.min(15, Math.max(1, rawDuration)).toFixed(2));
+      payload.generate_audio = false;
+    } else if (isHappyWan) {
+      const wanRes =
+        effectiveResolution === '480P' ? '480p' : effectiveResolution === '1080P' ? '1080p' : '720p';
+      payload.resolution = wanRes;
+      payload.duration = Math.round(Math.min(15, Math.max(2, rawDuration)));
+      payload.aspect_ratio = '9:16';
+      payload.audio = false;
     }
 
     const submitUrl = `${FAL_QUEUE_BASE_URL}/${model}`;

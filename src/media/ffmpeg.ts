@@ -67,6 +67,7 @@ export interface RenderSceneInput {
   assetType: 'image' | 'video';
   cameraMotion: CameraMotion;
   weight: number;
+  sourceDurationSec?: number;
 }
 
 export interface RenderShortInput {
@@ -165,6 +166,39 @@ function allocateSceneDurations(
   const totalWeight = weights.reduce((acc, w) => acc + w, 0);
   const baseDurations = weights.map((w) => (w / totalWeight) * totalDurationSec);
 
+  // Cap AI video scenes to their actual source duration when static image scenes can absorb overflow,
+  // preventing video clips from ever looping or freezing.
+  const imageIndices = scenes
+    .map((scene, idx) => (scene.assetType === 'image' ? idx : -1))
+    .filter((idx) => idx >= 0);
+
+  if (imageIndices.length > 0) {
+    let overflowSec = 0;
+    for (let i = 0; i < scenes.length; i += 1) {
+      const scene = scenes[i]!;
+      if (
+        scene.assetType === 'video' &&
+        scene.sourceDurationSec !== undefined &&
+        Number.isFinite(scene.sourceDurationSec) &&
+        scene.sourceDurationSec > 0
+      ) {
+        const reserve = i < scenes.length - 1 ? MAX_TRANSITION_SEC : 0;
+        const maxBase = Math.max(0.25, scene.sourceDurationSec - reserve);
+        if (baseDurations[i]! > maxBase) {
+          overflowSec += baseDurations[i]! - maxBase;
+          baseDurations[i] = maxBase;
+        }
+      }
+    }
+
+    if (overflowSec > 0) {
+      const imageWeightTotal = imageIndices.reduce((acc, idx) => acc + weights[idx]!, 0);
+      for (const idx of imageIndices) {
+        baseDurations[idx] = baseDurations[idx]! + overflowSec * (weights[idx]! / imageWeightTotal);
+      }
+    }
+  }
+
   if (scenes.length === 1) {
     return { baseDurations, clipDurations: [...baseDurations], transitionSec: 0 };
   }
@@ -189,11 +223,7 @@ export function buildRenderFfmpegArgs(input: RenderShortInput, totalDurationSec:
   const args: string[] = ['-y', '-nostdin'];
 
   for (const scene of input.scenes) {
-    if (scene.assetType === 'video') {
-      args.push('-stream_loop', '-1', '-i', scene.assetPath);
-    } else {
-      args.push('-i', scene.assetPath);
-    }
+    args.push('-i', scene.assetPath);
   }
 
   const narrationIdx = input.scenes.length;
@@ -222,10 +252,23 @@ export function buildRenderFfmpegArgs(input: RenderShortInput, totalDurationSec:
         `[${i}:v]${buildZoompanFilter(scene.cameraMotion, clipDur)},${trimTail}[v${i}]`,
       );
     } else {
-      filterParts.push(
-        `[${i}:v]scale=${OUTPUT_WIDTH}:${OUTPUT_HEIGHT}:force_original_aspect_ratio=increase,` +
-          `crop=${OUTPUT_WIDTH}:${OUTPUT_HEIGHT},${trimTail}[v${i}]`,
-      );
+      const videoChain: string[] = [
+        `scale=${OUTPUT_WIDTH}:${OUTPUT_HEIGHT}:force_original_aspect_ratio=increase`,
+        `crop=${OUTPUT_WIDTH}:${OUTPUT_HEIGHT}`,
+      ];
+      if (
+        scene.sourceDurationSec !== undefined &&
+        Number.isFinite(scene.sourceDurationSec) &&
+        scene.sourceDurationSec > 0 &&
+        clipDur > scene.sourceDurationSec
+      ) {
+        // Gentle slow-down up to 1.35x if all-video short exceeds clip length, then hold last frame — never hard-loop
+        const stretchRatio = Math.min(1.35, clipDur / scene.sourceDurationSec);
+        videoChain.push(`setpts=(PTS-STARTPTS)*${stretchRatio.toFixed(4)}`);
+      }
+      videoChain.push(`tpad=stop_mode=clone:stop_duration=${clipDur.toFixed(4)}`);
+      videoChain.push(trimTail);
+      filterParts.push(`[${i}:v]${videoChain.join(',')}[v${i}]`);
     }
   }
 
@@ -358,9 +401,18 @@ export async function renderShortVideo(input: RenderShortInput): Promise<RenderS
   }
 
   const totalDurationSec = await probeMediaDuration(input.narrationPath);
+  const enrichedScenes: RenderSceneInput[] = await Promise.all(
+    input.scenes.map(async (scene) => {
+      if (scene.assetType === 'video' && scene.sourceDurationSec === undefined) {
+        const sourceDurationSec = await probeMediaDuration(scene.assetPath);
+        return { ...scene, sourceDurationSec };
+      }
+      return scene;
+    }),
+  );
   fs.mkdirSync(path.dirname(input.outputPath), { recursive: true });
 
-  const args = buildRenderFfmpegArgs(input, totalDurationSec);
+  const args = buildRenderFfmpegArgs({ ...input, scenes: enrichedScenes }, totalDurationSec);
 
   try {
     await execFileAsync(ffmpegBin, args, { maxBuffer: 10 * 1024 * 1024 });

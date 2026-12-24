@@ -246,4 +246,36 @@ describe('FFmpeg short renderer', () => {
     expect(args).toContain('+faststart');
     expect(args).toContain('128k');
   });
+
+  it('never loops AI video clips and caps video scene duration to sourceDurationSec when image scenes exist', () => {
+    const args = buildRenderFfmpegArgs(
+      {
+        scenes: [
+          {
+            assetPath: '/tmp/ai.mp4',
+            assetType: 'video',
+            cameraMotion: 'zoom_in',
+            weight: 6,
+            sourceDurationSec: 5.0,
+          },
+          {
+            assetPath: '/tmp/static.png',
+            assetType: 'image',
+            cameraMotion: 'pan_left',
+            weight: 4,
+          },
+        ],
+        narrationPath: '/tmp/voice.wav',
+        outputPath: '/tmp/out.mp4',
+      },
+      12.0,
+    );
+
+    // No -stream_loop for video inputs (only music uses -stream_loop)
+    expect(args).not.toContain('-stream_loop');
+    const fc = args[args.indexOf('-filter_complex') + 1]!;
+    // Video scene 0 capped at 5.0 - 0.12 = 4.8800 base duration so clip (4.88 + 0.12 = 5.00) never loops
+    expect(fc).toContain('offset=4.8800');
+    expect(fc).toContain('tpad=stop_mode=clone');
+  });
 });

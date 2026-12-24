@@ -190,6 +190,7 @@ export interface DashboardFilter {
   days?: number | 'all';
   category?: Category;
   status?: DashboardStatusFilter;
+  timezone?: string;
   nowIso?: string;
 }
 

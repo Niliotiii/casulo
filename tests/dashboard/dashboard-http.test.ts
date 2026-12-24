@@ -63,6 +63,9 @@ describe('dashboard HTTP handler & embedded HTML view', () => {
     expect(html).toContain('Efeito Borboleta');
     expect(html).not.toMatch(/<script[^>]+src=["']https?:/i);
     expect(html).not.toMatch(/<link[^>]+href=["']https?:/i);
+    expect(html).toContain('<button data-days="1">24h</button>');
+    expect(html).toContain('Math.max(2, Math.min(44');
+    expect(html).toContain('labelStride');
     expect(renderDashboardHtml()).toBe(html);
 
     const postRes = await fetch(`${srv.url}/api/dashboard`, { method: 'POST' });

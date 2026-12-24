@@ -189,13 +189,14 @@ export async function writeScriptAndStoryboard(
   const storyboard = scriptStoryboardSchema.parse(rawStoryboard);
 
   const scriptPath = await deps.store.writeJson(input.runId, 'script.json', storyboard);
-  const costKind = input.llmModel?.includes('pro') ? 'gemini_pro_text' : 'gemini_flash_text';
+  const resolvedLlmModel = input.llmModel ?? deps.gemini.defaultLlmModel ?? 'gemini-3.5-flash-lite';
+  const costKind = resolvedLlmModel.includes('pro') ? 'gemini_pro_text' : 'gemini_flash_text';
   const estimatedCostUsd = estimateCostUsd(costKind);
   deps.repo.recordCostEvent({
     runId: input.runId,
     stage: 'roteiro',
     tool: 'gemini_llm',
-    model: input.llmModel ?? 'gemini-3.5-flash-lite',
+    model: resolvedLlmModel,
     amountUsd: estimatedCostUsd,
   });
 

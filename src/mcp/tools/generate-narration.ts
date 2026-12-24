@@ -92,7 +92,7 @@ export async function generateNarration(
     runId: input.runId,
     stage: 'narracao',
     tool: 'gemini_tts',
-    model: input.model ?? 'gemini-2.5-flash-preview-tts',
+    model: input.model ?? deps.tts.defaultModel ?? 'gemini-2.5-flash-preview-tts',
     amountUsd: ttsCostUsd,
   });
   if (transcription.source === 'groq') {

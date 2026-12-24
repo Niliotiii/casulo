@@ -181,8 +181,8 @@ export function zodToJsonSchema(schema: z.ZodTypeAny): Record<string, unknown> {
 
 export class GeminiProvider {
   private readonly client: GoogleGenAI;
-  private readonly defaultLlmModel: string;
-  private readonly defaultImageModel: string;
+  readonly defaultLlmModel: string;
+  readonly defaultImageModel: string;
 
   constructor(apiKey: string, opts: GeminiProviderOptions = {}) {
     if (!opts.client && !apiKey.trim()) {

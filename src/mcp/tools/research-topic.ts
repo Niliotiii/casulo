@@ -82,13 +82,14 @@ export async function researchTopic(
   };
 
   const researchPath = await deps.store.writeJson(input.runId, 'research.json', enrichedDossier);
-  const costKind = input.llmModel?.includes('pro') ? 'gemini_pro_text' : 'gemini_flash_search';
+  const resolvedLlmModel = input.llmModel ?? deps.gemini.defaultLlmModel ?? 'gemini-3.5-flash-lite';
+  const costKind = resolvedLlmModel.includes('pro') ? 'gemini_pro_text' : 'gemini_flash_search';
   const estimatedCostUsd = estimateCostUsd(costKind);
   deps.repo.recordCostEvent({
     runId: input.runId,
     stage: 'pesquisa',
     tool: 'gemini_search',
-    model: input.llmModel ?? 'gemini-3.5-flash-lite',
+    model: resolvedLlmModel,
     amountUsd: estimatedCostUsd,
   });
 

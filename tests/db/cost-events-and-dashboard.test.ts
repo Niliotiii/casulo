@@ -333,4 +333,44 @@ describe('cost_events, dashboard analytics, and historical backfill', () => {
     expect(second).toEqual({ runsBackfilled: 0, eventsInserted: 0 });
     expect(repo.listCostEventsForRun('run_legacy_hybrid')).toHaveLength(hybridEvents.length);
   });
+
+  it('reconciles tiny backfill residuals in (1e-6, 1e-4] and buckets dailySeries in configured timezone', async () => {
+    const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'casulo-backfill-tz-'));
+    const db = openDatabase(':memory:');
+    cleanups.push(async () => {
+      db.close();
+      await fs.promises.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    const repo = new CasuloRepository(db);
+    const store = new ArtifactStore(tmpDir);
+
+    // Created at 22:30 BRT on 2026-12-24 (= 01:30 UTC on 2026-12-25)
+    // Total $0.02705 = $0.015 (search) + $0.002 (script) + $0.010 (tts) + $0.00005 residual
+    repo.createRun({
+      id: 'run_tiny_res',
+      slotKey: '2026-12-24#3',
+      status: 'FAILED',
+      category: 'historia',
+      estimatedCostUsd: 0.02705,
+      createdAt: '2026-12-25T01:30:00.000Z',
+    });
+    await store.ensureRunDir('run_tiny_res');
+    await store.writeJson('run_tiny_res', 'research.json', { topic: 'T', facts: [], summary: 'S' });
+    await store.writeJson('run_tiny_res', 'script.json', { narrationText: 'N', scenes: [] });
+    await fs.promises.writeFile(path.join(store.getRunDir('run_tiny_res'), 'narration.wav'), 'wav');
+
+    await backfillHistoricalCostEvents(repo, store);
+    const events = repo.listCostEventsForRun('run_tiny_res');
+    const sum = events.reduce((acc, e) => acc + e.amountUsd, 0);
+    expect(sum).toBeCloseTo(0.02705, 6);
+
+    const metricsBrt = repo.getDashboardMetrics({
+      days: 'all',
+      timezone: 'America/Sao_Paulo',
+      nowIso: '2026-12-25T12:00:00.000Z',
+    });
+    expect(metricsBrt.dailySeries).toHaveLength(1);
+    expect(metricsBrt.dailySeries[0].date).toBe('2026-12-24');
+  });
 });

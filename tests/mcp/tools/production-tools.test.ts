@@ -365,4 +365,49 @@ describe('MCP production tools (narration, scene visual, render)', () => {
     expect(rendered.videoPath).toBe(store.getOutputVideoPath('run-render-ver', 2));
     expect(repo.getRun('run-render-ver')?.version).toBe(2);
   });
+
+  it('records configured provider defaultImageModel and tts.defaultModel when input overrides are omitted', async () => {
+    const dir = createTempDir('casulo-defaults-');
+    const repo = new CasuloRepository(openDatabase(':memory:'));
+    const store = new ArtifactStore(dir);
+
+    const gemini = {
+      defaultImageModel: 'gemini-nano-banana-3',
+      generateImage1k: vi.fn().mockResolvedValue(Buffer.from('png-hd')),
+    };
+    await generateSceneVisual(
+      { repo, store, gemini: gemini as never },
+      { runId: 'run-def', sceneIndex: 1, visualPrompt: 'Cena HD', aspectRatio: '9:16' },
+    );
+
+    const tts = {
+      name: 'gemini-tts',
+      defaultModel: 'gemini-2.5-pro-tts',
+      synthesize: vi.fn(async (input: { outputPath: string }) => {
+        fs.mkdirSync(path.dirname(input.outputPath), { recursive: true });
+        fs.writeFileSync(input.outputPath, Buffer.from('RIFFfakewav'));
+        return { audioPath: input.outputPath, durationSec: 28, provider: 'gemini-tts', voice: 'Puck' };
+      }),
+    };
+    await generateNarration(
+      { repo, store, tts },
+      { runId: 'run-def', narrationText: 'Narração teste com modelo padrão customizado.' },
+    );
+
+    const events = repo.listCostEventsForRun('run-def');
+    expect(events).toEqual([
+      expect.objectContaining({
+        stage: 'imagens',
+        tool: 'gemini_image',
+        model: 'gemini-nano-banana-3',
+        amountUsd: 0.078,
+      }),
+      expect.objectContaining({
+        stage: 'narracao',
+        tool: 'gemini_tts',
+        model: 'gemini-2.5-pro-tts',
+        amountUsd: 0.01,
+      }),
+    ]);
+  });
 });

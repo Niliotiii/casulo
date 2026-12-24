@@ -72,7 +72,8 @@ export async function generateSceneVisual(
   });
   await fs.promises.writeFile(imagePath, imageBuffer);
 
-  const resolvedImageModel = input.imageModel ?? 'gemini-2.5-flash-image';
+  const resolvedImageModel =
+    input.imageModel ?? deps.gemini.defaultImageModel ?? 'gemini-2.5-flash-image';
   const imageCostUsd = estimateImageCostUsd(resolvedImageModel, 1);
   let estimatedCostUsd = imageCostUsd;
 

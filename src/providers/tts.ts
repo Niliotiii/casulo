@@ -24,6 +24,7 @@ export interface TtsSynthesizeResult {
 
 export interface TtsProvider {
   readonly name: string;
+  readonly defaultModel?: string;
   synthesize(input: TtsSynthesizeInput): Promise<TtsSynthesizeResult>;
 }
 
@@ -68,7 +69,7 @@ export function wrapPcmAsWav(
 export class GeminiTtsProvider implements TtsProvider {
   readonly name = 'gemini-tts';
   private readonly client: GoogleGenAI;
-  private readonly defaultModel: string;
+  readonly defaultModel: string;
   private readonly defaultVoice: string;
   private readonly defaultTempo: number;
   private readonly stylePrompt: string;

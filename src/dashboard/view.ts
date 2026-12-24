@@ -334,7 +334,7 @@ export function renderDashboardHtml(): string {
 
     <div class="controls">
       <div class="segmented" id="period-tabs" role="tablist">
-        <button data-days="1">Hoje</button>
+        <button data-days="1">24h</button>
         <button data-days="7">7 dias</button>
         <button data-days="30">30 dias</button>
         <button data-days="all" class="active">Tudo</button>
@@ -558,7 +558,9 @@ export function renderDashboardHtml(): string {
       const innerH = H - padT - padB;
       const maxBrl = Math.max(0.01, ...series.map(d => d.costUsd * rate));
       const step = innerW / series.length;
-      const barW = Math.max(10, Math.min(44, step * 0.62));
+      const barW = Math.max(2, Math.min(44, step * 0.68));
+      const labelStride = Math.max(1, Math.ceil(series.length / 10));
+      const showCountLabels = step >= 26;
 
       const gridLines = [0, 0.5, 1].map(frac => {
         const y = padT + innerH * (1 - frac);
@@ -576,12 +578,17 @@ export function renderDashboardHtml(): string {
         const y = padT + innerH - h;
         const shortDate = d.date.slice(8, 10) + '/' + d.date.slice(5, 7);
         const tip = d.date + ': ' + fmtBrl(d.costUsd, rate) + ' • ' + d.generated + ' gerado(s), ' + d.published + ' publicado(s)';
+        const showDateTick = idx === 0 || idx === series.length - 1 || idx % labelStride === 0;
         return (
           '<g>' +
             '<title>' + esc(tip) + '</title>' +
-            '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + h.toFixed(1) + '" rx="4" fill="url(#barGrad)" />' +
-            '<text x="' + (x + barW / 2).toFixed(1) + '" y="' + Math.max(12, y - 5).toFixed(1) + '" fill="#e6edf7" font-size="10" text-anchor="middle">' + esc(d.generated + 'v') + '</text>' +
-            '<text x="' + (x + barW / 2).toFixed(1) + '" y="' + (H - 12) + '" fill="#8fa1bf" font-size="10" text-anchor="middle">' + esc(shortDate) + '</text>' +
+            '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + h.toFixed(1) + '" rx="3" fill="url(#barGrad)" />' +
+            (showCountLabels
+              ? '<text x="' + (x + barW / 2).toFixed(1) + '" y="' + Math.max(12, y - 5).toFixed(1) + '" fill="#e6edf7" font-size="10" text-anchor="middle">' + esc(d.generated + 'v') + '</text>'
+              : '') +
+            (showDateTick
+              ? '<text x="' + (x + barW / 2).toFixed(1) + '" y="' + (H - 12) + '" fill="#8fa1bf" font-size="10" text-anchor="middle">' + esc(shortDate) + '</text>'
+              : '') +
           '</g>'
         );
       }).join('');

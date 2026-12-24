@@ -168,12 +168,14 @@ export async function publishYoutubeShort(
       });
       generated = generatedMetadataSchema.parse(rawGenerated);
 
-      const costKind = input.llmModel?.includes('pro') ? 'gemini_pro_text' : 'gemini_flash_text';
+      const resolvedLlmModel =
+        input.llmModel ?? deps.gemini.defaultLlmModel ?? 'gemini-3.5-flash-lite';
+      const costKind = resolvedLlmModel.includes('pro') ? 'gemini_pro_text' : 'gemini_flash_text';
       deps.repo.recordCostEvent({
         runId: input.runId,
         stage: 'publicacao',
         tool: 'gemini_llm',
-        model: input.llmModel ?? 'gemini-3.5-flash-lite',
+        model: resolvedLlmModel,
         amountUsd: estimateCostUsd(costKind),
       });
     }

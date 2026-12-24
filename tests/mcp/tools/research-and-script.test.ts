@@ -110,6 +110,55 @@ describe('research_topic & write_script_and_storyboard', () => {
     }
   });
 
+  it('uses gemini.defaultLlmModel for cost_events model and pricing when llmModel override is omitted', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'casulo-def-llm-'));
+    try {
+      const repo = new CasuloRepository(openDatabase(':memory:'));
+      const store = new ArtifactStore(dir);
+      repo.createRun({ id: 'r-pro', slotKey: '2026-12-24#1', replacementCount: 0, category: 'ciencia' });
+      const gemini = {
+        defaultLlmModel: 'gemini-2.5-pro',
+        researchWithSearch: vi.fn().mockResolvedValue({
+          facts: [
+            { claim: 'F1', sourceTitle: 'S1', sourceUrl: 'https://a.test/1' },
+            { claim: 'F2', sourceTitle: 'S2', sourceUrl: 'https://a.test/2' },
+            { claim: 'F3', sourceTitle: 'S3', sourceUrl: 'https://a.test/3' },
+          ],
+          summary: 'Resumo',
+          caveats: [],
+        }),
+        generateStructuredJson: vi.fn().mockResolvedValue({
+          narrationText: 'Roteiro com modelo pro configurado.',
+          estimatedSeconds: 30,
+          scenes: Array.from({ length: 5 }, (_, i) => ({
+            index: i + 1,
+            durationSec: 6,
+            visualPrompt: `Cena ${i + 1}`,
+            cameraMotion: 'zoom_in',
+          })),
+          musicMood: 'science',
+          factCheckNotes: ['F1'],
+        }),
+      };
+
+      const res = await researchTopic(
+        { repo, store, gemini: gemini as never },
+        { runId: 'r-pro', category: 'ciencia', topic: 'Pro test' },
+      );
+      await writeScriptAndStoryboard(
+        { repo, store, gemini: gemini as never },
+        { runId: 'r-pro', researchPath: res.researchPath, hookFormula: 'E se...' },
+      );
+
+      expect(repo.listCostEventsForRun('r-pro')).toEqual([
+        expect.objectContaining({ stage: 'pesquisa', model: 'gemini-2.5-pro', amountUsd: 0.02 }),
+        expect.objectContaining({ stage: 'roteiro', model: 'gemini-2.5-pro', amountUsd: 0.02 }),
+      ]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('creates an ad-hoc run row when called standalone and validates 5-7 scenes + revision feedback', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'casulo-ed3-'));
     try {

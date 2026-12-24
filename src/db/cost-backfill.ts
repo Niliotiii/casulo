@@ -154,7 +154,7 @@ export async function backfillHistoricalCostEvents(
         }
       }
 
-      if (mp4s.length > 0 && remaining > 0.0001) {
+      if (mp4s.length > 0 && remaining > 0.000001) {
         const perClip = roundUsd(remaining / mp4s.length);
         for (let i = 0; i < mp4s.length; i++) {
           const isLast = i === mp4s.length - 1;
@@ -164,7 +164,7 @@ export async function backfillHistoricalCostEvents(
       }
     }
 
-    if (remaining > 0.0001 || events.length === 0) {
+    if (remaining > 0.000001 || events.length === 0) {
       allocate('legado', 'legacy', 'histórico', remaining);
     }
 

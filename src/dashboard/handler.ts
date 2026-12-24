@@ -97,7 +97,10 @@ export function createDashboardHandler(
 
     if (pathname === '/api/dashboard') {
       const filter = parseDashboardFilter(url.searchParams);
-      const metrics = deps.repo.getDashboardMetrics(filter);
+      const metrics = deps.repo.getDashboardMetrics({
+        ...filter,
+        timezone: deps.config.timezone,
+      });
       const snap = getActivePricingSnapshot();
       const activeFalClip5sUsd = estimateFalVideoCostUsd(deps.config.falVideoModel, 5);
 

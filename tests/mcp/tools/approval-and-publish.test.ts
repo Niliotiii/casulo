@@ -252,4 +252,110 @@ describe('submit_for_approval & publish_youtube_short guards', () => {
     expect(repo.getRun('r4')?.status).toBe('FAILED');
     expect(repo.getRun('r4')?.lastError).toMatch(/quota exceeded/i);
   });
+
+  it('extracts and applies thumbnail after video processing and degrades gracefully on 403', async () => {
+    const dir = createTempDir('casulo-pub-thumb-');
+    const repo = new CasuloRepository(openDatabase(':memory:'));
+    const store = new ArtifactStore(dir);
+    repo.createRun({
+      id: 'r_thumb_ok',
+      slotKey: 's_ok',
+      replacementCount: 0,
+      category: 'ciencia',
+      topic: 'Miniatura OK',
+      status: 'APPROVED',
+    });
+    await store.ensureRunDir('r_thumb_ok');
+    fs.writeFileSync(store.getOutputVideoPath('r_thumb_ok', 1), Buffer.from('mp4'));
+
+    const extractThumb = vi.fn(async (_videoPath: string, outPath: string) => {
+      fs.writeFileSync(outPath, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+      return outPath;
+    });
+    const youtubeOk = {
+      uploadShort: vi.fn().mockResolvedValue({
+        videoId: 'vid_ok',
+        url: 'https://youtube.com/shorts/vid_ok',
+        studioUrl: 'https://studio.youtube.com/video/vid_ok/edit',
+        actualPrivacyStatus: 'public',
+        publishedAt: '2026-12-24T14:00:00.000Z',
+      }),
+      waitForVideoProcessed: vi.fn().mockResolvedValue(true),
+      setThumbnail: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const resOk = await publishYoutubeShort(
+      {
+        repo,
+        store,
+        youtube: youtubeOk as never,
+        gemini: {} as never,
+        extractThumbnail: extractThumb,
+      },
+      {
+        runId: 'r_thumb_ok',
+        title: 'Miniatura OK #Shorts',
+        description: 'Desc',
+        hashtags: ['#Shorts'],
+      },
+    );
+
+    expect(extractThumb).toHaveBeenCalledTimes(1);
+    expect(youtubeOk.waitForVideoProcessed).toHaveBeenCalledWith('vid_ok');
+    expect(youtubeOk.setThumbnail).toHaveBeenCalledWith(
+      'vid_ok',
+      path.join(store.getRunDir('r_thumb_ok'), 'thumbnail.jpg'),
+    );
+    expect(resOk.thumbnailApplied).toBe(true);
+    expect(resOk.thumbnailWarning).toBeUndefined();
+
+    // Fallback to scene-1.png when FFmpeg fails + graceful 403 error handling
+    repo.createRun({
+      id: 'r_thumb_403',
+      slotKey: 's_403',
+      replacementCount: 0,
+      category: 'historia',
+      topic: 'Miniatura 403',
+      status: 'APPROVED',
+    });
+    await store.ensureRunDir('r_thumb_403');
+    fs.writeFileSync(store.getOutputVideoPath('r_thumb_403', 1), Buffer.from('mp4'));
+    fs.writeFileSync(store.getScenePath('r_thumb_403', 1, 'png'), Buffer.from('fake-png'));
+
+    const youtube403 = {
+      uploadShort: vi.fn().mockResolvedValue({
+        videoId: 'vid_403',
+        url: 'https://youtube.com/shorts/vid_403',
+        studioUrl: 'https://studio.youtube.com/video/vid_403/edit',
+        actualPrivacyStatus: 'public',
+        publishedAt: '2026-12-24T14:05:00.000Z',
+      }),
+      waitForVideoProcessed: vi.fn().mockResolvedValue(true),
+      setThumbnail: vi.fn().mockRejectedValue(new Error('403 The authenticated user does not have permissions to upload custom thumbnails')),
+    };
+
+    const res403 = await publishYoutubeShort(
+      {
+        repo,
+        store,
+        youtube: youtube403 as never,
+        gemini: {} as never,
+        extractThumbnail: vi.fn().mockRejectedValue(new Error('ffmpeg fail')),
+      },
+      {
+        runId: 'r_thumb_403',
+        title: 'Miniatura 403 #Shorts',
+        description: 'Desc',
+        hashtags: ['#Shorts'],
+      },
+    );
+
+    expect(youtube403.setThumbnail).toHaveBeenCalledWith(
+      'vid_403',
+      store.getScenePath('r_thumb_403', 1, 'png'),
+    );
+    expect(res403.thumbnailApplied).toBe(false);
+    expect(res403.thumbnailWarning).toMatch(/403|thumbnail/i);
+    expect(repo.getRun('r_thumb_403')?.status).toBe('PUBLISHED');
+  });
 });

@@ -1,9 +1,11 @@
+import path from 'node:path';
 import { z } from 'zod';
 import type { ResearchDossier, ScriptStoryboard } from '../../types.js';
 import type { CasuloRepository } from '../../db/repository.js';
 import type { ArtifactStore } from '../../storage/artifacts.js';
 import type { GeminiProvider } from '../../providers/gemini.js';
 import type { YouTubePublisher } from '../../providers/youtube.js';
+import { extractVideoThumbnail } from '../../media/ffmpeg.js';
 import { estimateCostUsd } from '../../utils/cost.js';
 
 const MAX_TITLE_LENGTH = 70;
@@ -26,6 +28,8 @@ export interface PublishYoutubeShortOutput {
   title: string;
   actualPrivacyStatus: string;
   publishedAt: string;
+  thumbnailApplied?: boolean;
+  thumbnailWarning?: string;
 }
 
 export interface PublishYoutubeShortDeps {
@@ -33,6 +37,11 @@ export interface PublishYoutubeShortDeps {
   store: ArtifactStore;
   youtube: YouTubePublisher;
   gemini: GeminiProvider;
+  extractThumbnail?: (
+    videoPath: string,
+    outputJpegPath: string,
+    timestampSec?: number,
+  ) => Promise<string>;
 }
 
 const generatedMetadataSchema = z.object({
@@ -218,6 +227,49 @@ export async function publishYoutubeShort(
       publishedAt: uploadResult.publishedAt,
     });
 
+    let thumbnailApplied: boolean | undefined;
+    let thumbnailWarning: string | undefined;
+
+    if (typeof deps.youtube.setThumbnail === 'function') {
+      try {
+        const extractFn = deps.extractThumbnail ?? extractVideoThumbnail;
+        const candidateJpeg = path.join(deps.store.getRunDir(input.runId), 'thumbnail.jpg');
+        let thumbnailPath: string | null = null;
+        try {
+          thumbnailPath = await extractFn(videoPath, candidateJpeg, 0.5);
+        } catch {
+          const fallbackScene1 = deps.store.getScenePath(input.runId, 1, 'png');
+          if (deps.store.exists(fallbackScene1)) {
+            thumbnailPath = fallbackScene1;
+          }
+        }
+
+        if (!thumbnailPath) {
+          thumbnailApplied = false;
+          thumbnailWarning = 'Não foi possível extrair o frame nem localizar scene-1.png para miniatura.';
+        } else {
+          const processed =
+            typeof deps.youtube.waitForVideoProcessed === 'function'
+              ? await deps.youtube.waitForVideoProcessed(uploadResult.videoId)
+              : true;
+
+          if (!processed) {
+            thumbnailApplied = false;
+            thumbnailWarning =
+              'O vídeo ainda estava em processamento no YouTube após o tempo limite; miniatura não aplicada.';
+          } else {
+            await deps.youtube.setThumbnail(uploadResult.videoId, thumbnailPath);
+            thumbnailApplied = true;
+          }
+        }
+      } catch (thumbErr) {
+        const msg = thumbErr instanceof Error ? thumbErr.message : String(thumbErr);
+        console.warn(`[publish] Thumbnail warning for ${uploadResult.videoId}: ${msg}`);
+        thumbnailApplied = false;
+        thumbnailWarning = msg;
+      }
+    }
+
     return {
       videoId: uploadResult.videoId,
       url: uploadResult.url,
@@ -225,6 +277,8 @@ export async function publishYoutubeShort(
       title,
       actualPrivacyStatus: uploadResult.actualPrivacyStatus,
       publishedAt: uploadResult.publishedAt,
+      ...(thumbnailApplied !== undefined ? { thumbnailApplied } : {}),
+      ...(thumbnailWarning !== undefined ? { thumbnailWarning } : {}),
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

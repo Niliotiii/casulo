@@ -8,6 +8,7 @@ import {
   probeMediaDuration,
   buildRenderFfmpegArgs,
   escapeAssFilterPath,
+  extractVideoThumbnail,
   hasAssFilter,
   resolveFfmpegBin,
   resolveFfprobeBin,
@@ -277,5 +278,34 @@ describe('FFmpeg short renderer', () => {
     // Video scene 0 capped at 5.0 - 0.12 = 4.8800 base duration so clip (4.88 + 0.12 = 5.00) never loops
     expect(fc).toContain('offset=4.8800');
     expect(fc).toContain('tpad=stop_mode=clone');
+  });
+
+  it('extracts a < 2MB JPEG thumbnail frame from an MP4 video', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'casulo-thumb-'));
+    tmpDirs.push(dir);
+    const mp4Path = path.join(dir, 'sample.mp4');
+    const thumbPath = path.join(dir, 'thumbnail.jpg');
+
+    execFileSync(ffmpegBin, [
+      '-y',
+      '-f',
+      'lavfi',
+      '-i',
+      'color=c=0x1e3a8a:s=540x960:d=1.2',
+      '-c:v',
+      'libx264',
+      '-pix_fmt',
+      'yuv420p',
+      mp4Path,
+    ]);
+
+    const out = await extractVideoThumbnail(mp4Path, thumbPath, 0.5);
+    expect(out).toBe(thumbPath);
+    const stat = fs.statSync(thumbPath);
+    expect(stat.size).toBeGreaterThan(500);
+    expect(stat.size).toBeLessThan(2_000_000);
+    const magic = fs.readFileSync(thumbPath).subarray(0, 2);
+    expect(magic[0]).toBe(0xff);
+    expect(magic[1]).toBe(0xd8);
   });
 });

@@ -104,6 +104,79 @@ export class YouTubePublisher {
     return results;
   }
 
+  async waitForVideoProcessed(
+    videoId: string,
+    options: { timeoutMs?: number; pollIntervalMs?: number } = {},
+  ): Promise<boolean> {
+    if (!this.client) {
+      throw new Error(
+        'YouTube OAuth credentials (YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET, YOUTUBE_REFRESH_TOKEN) are required',
+      );
+    }
+
+    const timeoutMs = options.timeoutMs ?? 60_000;
+    const pollIntervalMs = options.pollIntervalMs ?? 3_000;
+    const deadline = Date.now() + timeoutMs;
+
+    while (true) {
+      const response = await withRetry(() =>
+        this.client!.videos.list({
+          part: ['processingDetails'],
+          id: [videoId],
+        }),
+      );
+      const status = response.data.items?.[0]?.processingDetails?.processingStatus;
+      if (status === 'succeeded') {
+        return true;
+      }
+      if (status === 'failed' || status === 'terminated') {
+        return false;
+      }
+      if (Date.now() >= deadline) {
+        return false;
+      }
+      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+    }
+  }
+
+  async setThumbnail(videoId: string, thumbnailPath: string): Promise<void> {
+    if (!this.client) {
+      throw new Error(
+        'YouTube OAuth credentials (YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET, YOUTUBE_REFRESH_TOKEN) are required to set thumbnail',
+      );
+    }
+    if (!fs.existsSync(thumbnailPath)) {
+      throw new Error(`Thumbnail file not found: ${thumbnailPath}`);
+    }
+
+    const mimeType = thumbnailPath.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
+
+    await withRetry(async () => {
+      const mediaStream = fs.createReadStream(thumbnailPath);
+      let settled = false;
+      mediaStream.on('error', (err) => {
+        if (!settled) {
+          void err;
+        }
+      });
+
+      try {
+        await this.client!.thumbnails.set({
+          videoId,
+          media: {
+            mimeType,
+            body: mediaStream,
+          },
+        });
+      } finally {
+        settled = true;
+        if (!mediaStream.destroyed) {
+          mediaStream.destroy();
+        }
+      }
+    });
+  }
+
   async uploadShort(input: YouTubeUploadInput): Promise<YouTubeUploadResult> {
     if (!this.client) {
       throw new Error(

@@ -15,6 +15,7 @@ export interface AnimateImageInput {
 
 export interface VideoAnimator {
   readonly name: string;
+  readonly defaultModel?: string;
   animateImage(input: AnimateImageInput): Promise<Buffer>;
 }
 
@@ -79,8 +80,8 @@ function sleep(ms: number): Promise<void> {
 
 export class FalVideoAnimator implements VideoAnimator {
   readonly name = 'fal-video';
+  readonly defaultModel: string;
   private readonly apiKey: string;
-  private readonly defaultModel: string;
   private readonly pollIntervalMs: number;
   private readonly maxWaitMs: number;
   private readonly fetchImpl: typeof fetch;

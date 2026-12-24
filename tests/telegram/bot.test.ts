@@ -692,6 +692,13 @@ describe('Telegram bot, webhook security, and HTTP entrypoint', () => {
     expect(configText).toContain('gemini-2.5-flash');
     expect(configText).toContain('America/Sao_Paulo');
     expect(configText).toContain('0 9 * * *');
+    expect(configText).toContain('USD/BRL');
+
+    await h.controller.bot.handleUpdate(textUpdate(56, OWNER_CHAT_ID, '/custos'));
+    const custosText = String(h.apiCalls[h.apiCalls.length - 1].payload.text);
+    expect(custosText).toContain('Resumo de custos');
+    expect(custosText).toContain('R$');
+    expect(custosText).toContain('USD/BRL');
   });
 
   it('does not send duplicate error replies when orchestrator already notified the owner', async () => {

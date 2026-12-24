@@ -20,6 +20,7 @@ import { GeminiTtsProvider } from './providers/tts.js';
 import { YouTubePublisher } from './providers/youtube.js';
 import { ArtifactStore } from './storage/artifacts.js';
 import { createTelegramBot, type TelegramController } from './telegram/bot.js';
+import { loadSavedPricingSnapshot, syncDailyPricing } from './utils/pricing-sync.js';
 
 export interface CreateHttpServerOptions {
   webhookHandler?: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
@@ -98,6 +99,7 @@ async function bootstrap(): Promise<void> {
 
   const db = openDatabase(path.join(config.dataDir, 'casulo.db'));
   const repo = new CasuloRepository(db);
+  loadSavedPricingSnapshot(repo);
   const store = new ArtifactStore(config.dataDir);
   const gemini = new GeminiProvider(config.geminiApiKey, {
     defaultLlmModel: config.defaultLlmModel,
@@ -156,11 +158,19 @@ async function bootstrap(): Promise<void> {
     },
   });
 
+  const runPricingSync = () =>
+    syncDailyPricing({
+      repo,
+      falApiKey: config.falApiKey,
+      falModelsToTrack: [config.falVideoModel],
+    });
+
   const scheduler = new PipelineScheduler({
     orchestrator,
     repo,
     store,
     config,
+    syncPricing: runPricingSync,
   });
 
   const telegram = createTelegramBot({
@@ -198,6 +208,16 @@ async function bootstrap(): Promise<void> {
 
   scheduler.start();
   console.log(`[casulo] Scheduler started (${config.cronSchedules.join(', ')} @ ${config.timezone})`);
+
+  void runPricingSync()
+    .then((snap) => {
+      console.log(
+        `[casulo] Pricing synced: USD/BRL=${snap.usdToBrl.toFixed(4)} (${snap.fxSource}), falModels=${Object.keys(snap.falModels).length}`,
+      );
+    })
+    .catch((err) => {
+      console.error('[casulo] Initial pricing sync error:', err);
+    });
 
   let shuttingDown = false;
   let pollingRetryTimer: ReturnType<typeof setTimeout> | null = null;

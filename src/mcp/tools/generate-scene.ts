@@ -4,7 +4,7 @@ import type { CasuloRepository } from '../../db/repository.js';
 import type { ArtifactStore } from '../../storage/artifacts.js';
 import type { GeminiProvider } from '../../providers/gemini.js';
 import type { VideoAnimator } from '../../providers/fal-video.js';
-import { estimateCostUsd } from '../../utils/cost.js';
+import { estimateFalVideoCostUsd, estimateImageCostUsd } from '../../utils/cost.js';
 import { ensureRunRecord } from './ensure-run.js';
 
 export const generateSceneVisualInputSchema = z.object({
@@ -72,10 +72,12 @@ export async function generateSceneVisual(
   });
   await fs.promises.writeFile(imagePath, imageBuffer);
 
-  const isHdImage = Boolean(input.imageModel && /(hd|2k|4k)/i.test(input.imageModel));
-  let estimatedCostUsd = estimateCostUsd(isHdImage ? 'nano_banana_hd' : 'nano_banana_1k');
+  let estimatedCostUsd = estimateImageCostUsd(input.imageModel, 1);
 
   if (input.animateAi) {
+    const resolvedVideoModel = input.videoModel ?? deps.videoAnimator!.defaultModel;
+    const billedDurationSec =
+      input.durationSec !== undefined && input.durationSec >= 8 ? 10 : 5;
     const videoBuffer = await deps.videoAnimator!.animateImage({
       imagePath,
       prompt: input.motionPrompt?.trim() || input.visualPrompt,
@@ -86,7 +88,11 @@ export async function generateSceneVisual(
     const videoPath = deps.store.getScenePath(input.runId, input.sceneIndex, 'mp4');
     await fs.promises.writeFile(videoPath, videoBuffer);
 
-    estimatedCostUsd = Number((estimatedCostUsd + estimateCostUsd('fal_video_clip')).toFixed(6));
+    const videoCostUsd = estimateFalVideoCostUsd(
+      resolvedVideoModel ?? deps.videoAnimator!.name,
+      billedDurationSec,
+    );
+    estimatedCostUsd = Number((estimatedCostUsd + videoCostUsd).toFixed(6));
     deps.repo.addCost(input.runId, estimatedCostUsd);
 
     return {
@@ -95,7 +101,7 @@ export async function generateSceneVisual(
       imagePath,
       videoPath,
       assetType: 'video',
-      modelUsed: input.videoModel ?? deps.videoAnimator!.name,
+      modelUsed: resolvedVideoModel ?? deps.videoAnimator!.name,
       estimatedCostUsd,
     };
   }

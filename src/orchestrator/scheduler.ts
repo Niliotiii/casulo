@@ -6,6 +6,7 @@ import type { PipelineOrchestrator } from './pipeline.js';
 
 export const SCHEDULER_PAUSED_KEY = 'scheduler_paused';
 export const DAILY_CLEANUP_CRON = '0 3 * * *';
+export const DAILY_PRICING_SYNC_CRON = '0 6 * * *';
 
 function formatDateInTimezone(date: Date, timezone: string): string {
   return new Intl.DateTimeFormat('en-CA', {
@@ -21,6 +22,7 @@ export interface PipelineSchedulerDeps {
   repo: CasuloRepository;
   store: ArtifactStore;
   config: Pick<AppConfig, 'cronSchedules' | 'timezone' | 'retentionDays'>;
+  syncPricing?: () => Promise<unknown>;
   onError?: (context: string, err: unknown) => void;
 }
 
@@ -70,6 +72,19 @@ export class PipelineScheduler {
       { timezone },
     );
     this.tasks.push(cleanupTask);
+
+    if (this.deps.syncPricing) {
+      const pricingTask = cron.schedule(
+        DAILY_PRICING_SYNC_CRON,
+        () => {
+          void this.runPricingSync().catch((err) => {
+            this.reportError('daily pricing sync', err);
+          });
+        },
+        { timezone },
+      );
+      this.tasks.push(pricingTask);
+    }
   }
 
   stop(): void {
@@ -105,6 +120,13 @@ export class PipelineScheduler {
       this.deps.repo.deleteSetting(`run:${runId}:pending_revision`);
     }
     return removed;
+  }
+
+  async runPricingSync(): Promise<void> {
+    if (!this.deps.syncPricing) {
+      return;
+    }
+    await this.deps.syncPricing();
   }
 
   private reportError(context: string, err: unknown): void {

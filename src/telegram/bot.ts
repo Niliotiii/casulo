@@ -6,6 +6,11 @@ import type { CasuloRepository } from '../db/repository.js';
 import type { PipelineOrchestrator } from '../orchestrator/pipeline.js';
 import type { PipelineScheduler } from '../orchestrator/scheduler.js';
 import type { ArtifactStore } from '../storage/artifacts.js';
+import {
+  estimateFalVideoCostUsd,
+  formatUsdAndBrl,
+  getActivePricingSnapshot,
+} from '../utils/cost.js';
 import { isHttpUrl } from '../utils/url.js';
 import {
   CATEGORIES,
@@ -161,7 +166,7 @@ function buildApprovalSummaryHtml(params: {
     '',
     `<b>Trilha:</b> ${escapeHtml(params.musicTrack)}`,
     `<b>Modelos:</b> LLM ${escapeHtml(params.llmModel)} | Img ${escapeHtml(params.imageModel)} | TTS ${escapeHtml(params.ttsLabel)} | Vídeo ${escapeHtml(params.videoLabel)}`,
-    `<b>Custo estimado:</b> $${params.estimatedCostUsd.toFixed(4)}`,
+    `<b>Custo estimado:</b> ${escapeHtml(formatUsdAndBrl(params.estimatedCostUsd))}`,
   ];
 
   const header = headerLines.join('\n');
@@ -191,6 +196,7 @@ function getHelpText(): string {
     'Comandos disponíveis:',
     '• /gerar [categoria] — inicia geração manual (financas, tecnologia, ciencia, historia)',
     '• /status — mostra fila pendente, falhas, publicados e estado do agendador',
+    '• /custos — resumo de gastos em US$ e R$, câmbio atual e tabela fal.ai',
     '• /config — exibe modelos padrão, horários cron, timezone e limites',
     '• /pausar — pausa os agendamentos automáticos',
     '• /retomar — retoma os agendamentos automáticos',
@@ -279,7 +285,32 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
     await ctx.reply(lines.join('\n'));
   });
 
+  bot.command('custos', async (ctx) => {
+    const summary = repo.getCostSummary();
+    const snap = getActivePricingSnapshot();
+    const activeFalPrice = snap.falModels[config.falVideoModel];
+    const fal5sCost = estimateFalVideoCostUsd(config.falVideoModel, 5);
+    const falUnitInfo = activeFalPrice
+      ? `$${activeFalPrice.unitPrice.toFixed(3)}/${activeFalPrice.unit} (~${formatUsdAndBrl(fal5sCost)} p/ 5s)`
+      : formatUsdAndBrl(fal5sCost);
+
+    const lines = [
+      '💰 Resumo de custos (estimativa)',
+      `Últimas 24h: ${formatUsdAndBrl(summary.todayUsd)}`,
+      `Últimos 7 dias: ${formatUsdAndBrl(summary.last7DaysUsd)}`,
+      `Total acumulado: ${formatUsdAndBrl(summary.totalUsd)} (${summary.totalRuns} execuções, ${summary.publishedRuns} publicados)`,
+      '',
+      `💱 Câmbio USD/BRL: R$ ${snap.usdToBrl.toFixed(4).replace('.', ',')} (${snap.fxSource})`,
+      `🎞️ Vídeo IA ativo: ${config.falVideoModel} — ${falUnitInfo}`,
+      `🕒 Tabela atualizada em: ${snap.updatedAt.slice(0, 16).replace('T', ' ')} UTC`,
+    ];
+
+    await ctx.reply(lines.join('\n'));
+  });
+
   bot.command('config', async (ctx) => {
+    const snap = getActivePricingSnapshot();
+    const fal5sCost = estimateFalVideoCostUsd(config.falVideoModel, 5);
     const lines = [
       '⚙️ Configuração atual',
       `LLM padrão: ${config.defaultLlmModel}`,
@@ -292,7 +323,8 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
       `Retenção de artefatos: ${config.retentionDays} dias`,
       `Modo Telegram: ${config.telegramMode}`,
       `Groq Whisper: ${config.groqApiKey ? 'ativo' : 'fallback proporcional'}`,
-      `fal.ai (vídeo IA): ${config.falApiKey ? 'ativo sob demanda' : 'não configurado'}`,
+      `fal.ai (vídeo IA): ${config.falApiKey ? `${config.falVideoModel} (~${formatUsdAndBrl(fal5sCost)} p/ 5s)` : 'não configurado'}`,
+      `Câmbio USD/BRL: R$ ${snap.usdToBrl.toFixed(4).replace('.', ',')} (${snap.fxSource}, atualizado ${snap.updatedAt.slice(0, 10)})`,
     ];
 
     await ctx.reply(lines.join('\n'));
@@ -498,9 +530,9 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
     ).length;
     const videoLabel =
       aiClipCount > 0
-        ? `${run.overridesJson?.videoModel ?? 'fal.ai'} (${aiClipCount} cena${aiClipCount > 1 ? 's' : ''} IA)`
+        ? `${run.overridesJson?.videoModel ?? config.falVideoModel} (${aiClipCount} cena${aiClipCount > 1 ? 's' : ''} IA)`
         : run.overridesJson?.animateAi
-          ? (run.overridesJson?.videoModel ?? 'fal.ai')
+          ? (run.overridesJson?.videoModel ?? config.falVideoModel)
           : config.hybridAiVideoEnabled && !config.falApiKey
             ? 'Ken Burns + SFX (adicione FAL_API_KEY p/ híbrido IA)'
             : 'Ken Burns + SFX';

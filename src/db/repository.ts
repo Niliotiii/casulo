@@ -498,4 +498,47 @@ export class CasuloRepository {
   deleteSetting(key: string): void {
     this.deleteSettingStmt.run(key);
   }
+
+  getCostSummary(nowIso?: string): {
+    todayUsd: number;
+    last7DaysUsd: number;
+    totalUsd: number;
+    totalRuns: number;
+    publishedRuns: number;
+  } {
+    const nowMs = nowIso ? Date.parse(nowIso) : Date.now();
+    const dayStartMs = nowMs - MS_PER_DAY;
+    const weekStartMs = nowMs - 7 * MS_PER_DAY;
+    const rows = this.db
+      .prepare('SELECT status, estimated_cost_usd, created_at FROM runs')
+      .all() as Array<{ status: string; estimated_cost_usd: number; created_at: string }>;
+
+    let todayUsd = 0;
+    let last7DaysUsd = 0;
+    let totalUsd = 0;
+    let publishedRuns = 0;
+
+    for (const row of rows) {
+      const cost = Number(row.estimated_cost_usd ?? 0);
+      totalUsd += cost;
+      const createdMs = Date.parse(row.created_at);
+      if (createdMs >= dayStartMs) {
+        todayUsd += cost;
+      }
+      if (createdMs >= weekStartMs) {
+        last7DaysUsd += cost;
+      }
+      if (row.status === 'PUBLISHED' || row.status === 'UPLOADED_PRIVATE') {
+        publishedRuns += 1;
+      }
+    }
+
+    return {
+      todayUsd: Number(todayUsd.toFixed(6)),
+      last7DaysUsd: Number(last7DaysUsd.toFixed(6)),
+      totalUsd: Number(totalUsd.toFixed(6)),
+      totalRuns: rows.length,
+      publishedRuns,
+    };
+  }
 }

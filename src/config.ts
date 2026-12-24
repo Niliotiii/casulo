@@ -55,6 +55,10 @@ const envSchema = z.object({
   GEMINI_API_KEY: z.string().min(1, 'GEMINI_API_KEY is required'),
   GROQ_API_KEY: optionalString(),
   FAL_API_KEY: optionalString(),
+  FAL_VIDEO_MODEL: z.preprocess(
+    emptyToUndefined,
+    z.string().min(1).default('fal-ai/kling-video/v2.1/standard/image-to-video'),
+  ),
   TELEGRAM_BOT_TOKEN: z.string().min(1, 'TELEGRAM_BOT_TOKEN is required'),
   TELEGRAM_OWNER_CHAT_ID: z.string().min(1, 'TELEGRAM_OWNER_CHAT_ID is required'),
   TELEGRAM_MODE: z.preprocess(emptyToUndefined, z.enum(['polling', 'webhook']).default('polling')),
@@ -98,6 +102,7 @@ export interface AppConfig {
   geminiApiKey: string;
   groqApiKey?: string;
   falApiKey?: string;
+  falVideoModel: string;
   telegramBotToken: string;
   telegramOwnerChatId: string;
   telegramMode: 'polling' | 'webhook';
@@ -131,6 +136,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     geminiApiKey: parsed.GEMINI_API_KEY,
     groqApiKey: parsed.GROQ_API_KEY,
     falApiKey: parsed.FAL_API_KEY,
+    falVideoModel: parsed.FAL_VIDEO_MODEL,
     telegramBotToken: parsed.TELEGRAM_BOT_TOKEN,
     telegramOwnerChatId: parsed.TELEGRAM_OWNER_CHAT_ID,
     telegramMode: parsed.TELEGRAM_MODE,

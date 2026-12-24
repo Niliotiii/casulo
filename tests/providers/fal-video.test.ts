@@ -43,8 +43,13 @@ describe('FalVideoAnimator', () => {
       expect(buf.equals(expectedMp4)).toBe(true);
       expect(mockFetch).toHaveBeenCalledTimes(5);
       expect(mockFetch.mock.calls[0]?.[0]).toBe(
-        'https://queue.fal.run/fal-ai/ltx-video/image-to-video',
+        'https://queue.fal.run/fal-ai/kling-video/v2.1/standard/image-to-video',
       );
+      const sentBody = JSON.parse(String(mockFetch.mock.calls[0]?.[1]?.body));
+      expect(sentBody).toMatchObject({
+        duration: '5',
+        aspect_ratio: '9:16',
+      });
     } finally {
       fs.unlinkSync(tmpImg);
     }

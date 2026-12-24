@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { withRetry } from '../utils/retry.js';
 
 const FAL_QUEUE_BASE_URL = 'https://queue.fal.run';
-const DEFAULT_FAL_MODEL = 'fal-ai/ltx-video/image-to-video';
+const DEFAULT_FAL_MODEL = 'fal-ai/kling-video/v2.1/standard/image-to-video';
 
 export interface AnimateImageInput {
   imagePath: string;
@@ -88,8 +88,8 @@ export class FalVideoAnimator implements VideoAnimator {
   constructor(apiKey?: string, opts: FalVideoAnimatorOptions = {}) {
     this.apiKey = apiKey?.trim() ?? '';
     this.defaultModel = opts.defaultModel ?? DEFAULT_FAL_MODEL;
-    this.pollIntervalMs = opts.pollIntervalMs ?? 2_000;
-    this.maxWaitMs = opts.maxWaitMs ?? 180_000;
+    this.pollIntervalMs = opts.pollIntervalMs ?? 2_500;
+    this.maxWaitMs = opts.maxWaitMs ?? 240_000;
     this.fetchImpl = opts.fetchImpl ?? fetch;
   }
 
@@ -126,15 +126,24 @@ export class FalVideoAnimator implements VideoAnimator {
     const mimeType = guessImageMimeType(input.imagePath);
     const imageUrl = `data:${mimeType};base64,${imageBytes.toString('base64')}`;
 
+    const isKling = /kling/i.test(model);
+    const payload: Record<string, unknown> = {
+      prompt: input.prompt,
+      image_url: imageUrl,
+    };
+    if (isKling) {
+      payload.duration = input.durationSec !== undefined && input.durationSec >= 8 ? '10' : '5';
+      payload.aspect_ratio = '9:16';
+      payload.negative_prompt = 'blur, distort, low quality, text, watermark, morphing faces';
+      payload.cfg_scale = 0.5;
+    }
+
     const submitUrl = `${FAL_QUEUE_BASE_URL}/${model}`;
     const submitted = await this.requestJson(
       submitUrl,
       {
         method: 'POST',
-        body: JSON.stringify({
-          prompt: input.prompt,
-          image_url: imageUrl,
-        }),
+        body: JSON.stringify(payload),
       },
       submitResponseSchema,
     );

@@ -888,7 +888,12 @@ export class PipelineOrchestrator {
       status: 'FAILED',
       lastError: message,
     });
-    await this.deps.notifyRunFailed?.(runId, message);
+    if (this.deps.notifyRunFailed) {
+      await this.deps.notifyRunFailed(runId, message);
+      if (err && typeof err === 'object') {
+        (err as { ownerNotified?: boolean }).ownerNotified = true;
+      }
+    }
   }
 
   private requireRun(runId: string): RunRecord {

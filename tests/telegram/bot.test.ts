@@ -693,4 +693,22 @@ describe('Telegram bot, webhook security, and HTTP entrypoint', () => {
     expect(configText).toContain('America/Sao_Paulo');
     expect(configText).toContain('0 9 * * *');
   });
+
+  it('does not send duplicate error replies when orchestrator already notified the owner', async () => {
+    const h = await setupHarness();
+    cleanups.push(async () => {
+      h.db.close();
+      await fs.rm(h.tmpDir, { recursive: true, force: true });
+    });
+
+    const alreadyNotifiedErr = Object.assign(new Error('Falha já notificada'), {
+      ownerNotified: true,
+    });
+    h.orchestrator.retryFailedRun.mockRejectedValueOnce(alreadyNotifiedErr);
+
+    const beforeCount = h.apiCalls.filter((c) => c.method === 'sendMessage').length;
+    await h.controller.bot.handleUpdate(callbackUpdate(70, OWNER_CHAT_ID, 'retry:run_dup'));
+    const afterCount = h.apiCalls.filter((c) => c.method === 'sendMessage').length;
+    expect(afterCount).toBe(beforeCount);
+  });
 });

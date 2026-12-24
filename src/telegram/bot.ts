@@ -199,6 +199,15 @@ function getHelpText(): string {
   ].join('\n');
 }
 
+function wasOwnerNotified(err: unknown): boolean {
+  return Boolean(
+    err &&
+      typeof err === 'object' &&
+      'ownerNotified' in err &&
+      (err as { ownerNotified?: unknown }).ownerNotified === true,
+  );
+}
+
 export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
   const { config, repo, store, orchestrator, scheduler } = deps;
   const bot = deps.bot ?? new Bot(config.telegramBotToken);
@@ -229,12 +238,23 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
       category = normalized;
     }
 
+    await ctx.reply(
+      category
+        ? `⏳ Gerando novo Short na categoria "${category}"...`
+        : '⏳ Gerando novo Short...',
+    );
+
     try {
       const run = await orchestrator.startManualRun(category);
-      await ctx.reply(
-        `✅ Geração manual concluída: #${run.id} (${run.category}) — status: ${run.status}.`,
-      );
+      if (run.status !== 'AWAITING_APPROVAL') {
+        await ctx.reply(
+          `✅ Geração manual concluída: #${run.id} (${run.category}) — status: ${run.status}.`,
+        );
+      }
     } catch (err) {
+      if (wasOwnerNotified(err)) {
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       await ctx.reply(`❌ Erro ao iniciar geração manual: ${truncateText(message, 600)}`);
     }
@@ -328,6 +348,9 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
         const youtubeUrl = published?.youtubeUrl ?? '(URL não encontrada)';
         await ctx.reply(`✅ Short #${runId} publicado no YouTube!\n${youtubeUrl}`);
       } catch (err) {
+        if (wasOwnerNotified(err)) {
+          return;
+        }
         const message = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ Falha ao publicar #${runId}: ${truncateText(message, 600)}`);
       }
@@ -364,6 +387,9 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
         }
         await ctx.reply(`🗑️ Short #${runId} descartado.`);
       } catch (err) {
+        if (wasOwnerNotified(err)) {
+          return;
+        }
         const message = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ Falha ao descartar #${runId}: ${truncateText(message, 600)}`);
       }
@@ -374,8 +400,13 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
       await ctx.answerCallbackQuery({ text: 'Retomando execução...' });
       try {
         const retried = await orchestrator.retryFailedRun(runId);
-        await ctx.reply(`🔁 Execução #${runId} retomada — status atual: ${retried.status}.`);
+        if (retried.status !== 'AWAITING_APPROVAL') {
+          await ctx.reply(`🔁 Execução #${runId} retomada — status atual: ${retried.status}.`);
+        }
       } catch (err) {
+        if (wasOwnerNotified(err)) {
+          return;
+        }
         const message = err instanceof Error ? err.message : String(err);
         await ctx.reply(`❌ Falha ao retomar #${runId}: ${truncateText(message, 600)}`);
       }
@@ -419,10 +450,15 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
 
     try {
       const updated = await orchestrator.reviseRun(targetRunId, text);
-      await ctx.reply(
-        `✅ Revisão de #${targetRunId} concluída (v${updated.version} — status: ${updated.status}).`,
-      );
+      if (updated.status !== 'AWAITING_APPROVAL') {
+        await ctx.reply(
+          `✅ Revisão de #${targetRunId} concluída (v${updated.version} — status: ${updated.status}).`,
+        );
+      }
     } catch (err) {
+      if (wasOwnerNotified(err)) {
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       await ctx.reply(`❌ Erro ao revisar #${targetRunId}: ${truncateText(message, 600)}`);
     }

@@ -99,6 +99,12 @@ describe('research_topic & write_script_and_storyboard', () => {
 
       const run = repo.getRun('r2');
       expect(run?.estimatedCostUsd).toBeGreaterThan(0);
+      const events = repo.listCostEventsForRun('r2');
+      expect(events.map((e) => ({ stage: e.stage, tool: e.tool }))).toEqual([
+        { stage: 'pesquisa', tool: 'gemini_search' },
+        { stage: 'roteiro', tool: 'gemini_llm' },
+      ]);
+      expect(events.reduce((s, e) => s + e.amountUsd, 0)).toBeCloseTo(run!.estimatedCostUsd, 6);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

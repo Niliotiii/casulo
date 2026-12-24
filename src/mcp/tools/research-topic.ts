@@ -84,7 +84,13 @@ export async function researchTopic(
   const researchPath = await deps.store.writeJson(input.runId, 'research.json', enrichedDossier);
   const costKind = input.llmModel?.includes('pro') ? 'gemini_pro_text' : 'gemini_flash_search';
   const estimatedCostUsd = estimateCostUsd(costKind);
-  deps.repo.addCost(input.runId, estimatedCostUsd);
+  deps.repo.recordCostEvent({
+    runId: input.runId,
+    stage: 'pesquisa',
+    tool: 'gemini_search',
+    model: input.llmModel ?? 'gemini-3.5-flash-lite',
+    amountUsd: estimatedCostUsd,
+  });
 
   return {
     ...enrichedDossier,

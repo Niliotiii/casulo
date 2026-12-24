@@ -105,6 +105,16 @@ describe('MCP production tools (narration, scene visual, render)', () => {
       }),
     );
     expect(repo.getRun('run-scene-1')?.estimatedCostUsd).toBeCloseTo(0.039 * 2 + 0.15, 5);
+    const sceneEvents = repo.listCostEventsForRun('run-scene-1');
+    expect(sceneEvents.map((e) => ({ stage: e.stage, tool: e.tool }))).toEqual([
+      { stage: 'imagens', tool: 'gemini_image' },
+      { stage: 'imagens', tool: 'gemini_image' },
+      { stage: 'animacao_ia', tool: 'fal_video' },
+    ]);
+    expect(sceneEvents.reduce((sum, e) => sum + e.amountUsd, 0)).toBeCloseTo(
+      repo.getRun('run-scene-1')!.estimatedCostUsd,
+      6,
+    );
 
     // Regenerating with animateAi: false removes stale scene-3.mp4 so the new PNG is used
     const imgAgain = await generateSceneVisual(
@@ -156,6 +166,9 @@ describe('MCP production tools (narration, scene visual, render)', () => {
     expect(shortResult.words.length).toBeGreaterThan(5);
     expect(shortResult.durationWarning).toMatch(/22/);
     expect(repo.getRun('run-narr-short')?.estimatedCostUsd).toBeCloseTo(0.01, 5);
+    expect(repo.listCostEventsForRun('run-narr-short')).toEqual([
+      expect.objectContaining({ stage: 'narracao', tool: 'gemini_tts', amountUsd: 0.01 }),
+    ]);
 
     const savedCaptions = await store.readJson<CaptionTrack>('run-narr-short', 'captions.json');
     expect(savedCaptions.durationSec).toBe(18.5);

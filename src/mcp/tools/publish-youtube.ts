@@ -169,7 +169,13 @@ export async function publishYoutubeShort(
       generated = generatedMetadataSchema.parse(rawGenerated);
 
       const costKind = input.llmModel?.includes('pro') ? 'gemini_pro_text' : 'gemini_flash_text';
-      deps.repo.addCost(input.runId, estimateCostUsd(costKind));
+      deps.repo.recordCostEvent({
+        runId: input.runId,
+        stage: 'publicacao',
+        tool: 'gemini_llm',
+        model: input.llmModel ?? 'gemini-3.5-flash-lite',
+        amountUsd: estimateCostUsd(costKind),
+      });
     }
 
     const title = clampTitle(input.title ?? generated!.title);

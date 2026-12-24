@@ -22,6 +22,7 @@ import type {
   ScenePlan,
   ScriptStoryboard,
 } from '../types.js';
+import { estimateCostUsd } from '../utils/cost.js';
 import { planRevision } from './revision-planner.js';
 
 export const BACKLOG_ALERT_SENT_KEY = 'backlog_alert_sent';
@@ -178,10 +179,20 @@ export class PipelineOrchestrator {
 
     try {
       const script = await this.deps.store.readJson<ScriptStoryboard>(runId, 'script.json');
+      const revisionLlmModel = claimed.overridesJson?.llmModel ?? this.deps.config.defaultLlmModel;
       const plan = await planRevision(this.deps.gemini, {
         feedback: feedbackText,
         script,
-        llmModel: claimed.overridesJson?.llmModel ?? this.deps.config.defaultLlmModel,
+        llmModel: revisionLlmModel,
+      });
+      this.deps.repo.recordCostEvent({
+        runId,
+        stage: 'revisao',
+        tool: 'gemini_llm',
+        model: revisionLlmModel,
+        amountUsd: estimateCostUsd(
+          revisionLlmModel.includes('pro') ? 'gemini_pro_text' : 'gemini_flash_text',
+        ),
       });
 
       const nextVersion = claimed.version + 1;

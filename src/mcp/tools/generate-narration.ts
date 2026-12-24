@@ -85,13 +85,25 @@ export async function generateNarration(
     durationWarning = `Narration duration ${durationSec.toFixed(1)}s exceeds the ${MIN_NARRATION_SEC}–${MAX_NARRATION_SEC}s target window`;
   }
 
-  const estimatedCostUsd = Number(
-    (
-      estimateCostUsd('gemini_tts') +
-      (transcription.source === 'groq' ? estimateCostUsd('groq_whisper') : 0)
-    ).toFixed(6),
-  );
-  deps.repo.addCost(input.runId, estimatedCostUsd);
+  const ttsCostUsd = estimateCostUsd('gemini_tts');
+  const whisperCostUsd = transcription.source === 'groq' ? estimateCostUsd('groq_whisper') : 0;
+  const estimatedCostUsd = Number((ttsCostUsd + whisperCostUsd).toFixed(6));
+  deps.repo.recordCostEvent({
+    runId: input.runId,
+    stage: 'narracao',
+    tool: 'gemini_tts',
+    model: input.model ?? 'gemini-2.5-flash-preview-tts',
+    amountUsd: ttsCostUsd,
+  });
+  if (transcription.source === 'groq') {
+    deps.repo.recordCostEvent({
+      runId: input.runId,
+      stage: 'narracao',
+      tool: 'groq_whisper',
+      model: 'whisper-large-v3-turbo',
+      amountUsd: whisperCostUsd,
+    });
+  }
 
   return {
     audioPath,

@@ -72,7 +72,9 @@ export async function generateSceneVisual(
   });
   await fs.promises.writeFile(imagePath, imageBuffer);
 
-  let estimatedCostUsd = estimateImageCostUsd(input.imageModel, 1);
+  const resolvedImageModel = input.imageModel ?? 'gemini-2.5-flash-image';
+  const imageCostUsd = estimateImageCostUsd(resolvedImageModel, 1);
+  let estimatedCostUsd = imageCostUsd;
 
   if (input.animateAi) {
     const resolvedVideoModel = input.videoModel ?? deps.videoAnimator!.defaultModel;
@@ -88,12 +90,23 @@ export async function generateSceneVisual(
     const videoPath = deps.store.getScenePath(input.runId, input.sceneIndex, 'mp4');
     await fs.promises.writeFile(videoPath, videoBuffer);
 
-    const videoCostUsd = estimateFalVideoCostUsd(
-      resolvedVideoModel ?? deps.videoAnimator!.name,
-      billedDurationSec,
-    );
-    estimatedCostUsd = Number((estimatedCostUsd + videoCostUsd).toFixed(6));
-    deps.repo.addCost(input.runId, estimatedCostUsd);
+    const videoModelLabel = resolvedVideoModel ?? deps.videoAnimator!.name;
+    const videoCostUsd = estimateFalVideoCostUsd(videoModelLabel, billedDurationSec);
+    estimatedCostUsd = Number((imageCostUsd + videoCostUsd).toFixed(6));
+    deps.repo.recordCostEvent({
+      runId: input.runId,
+      stage: 'imagens',
+      tool: 'gemini_image',
+      model: resolvedImageModel,
+      amountUsd: imageCostUsd,
+    });
+    deps.repo.recordCostEvent({
+      runId: input.runId,
+      stage: 'animacao_ia',
+      tool: 'fal_video',
+      model: videoModelLabel,
+      amountUsd: videoCostUsd,
+    });
 
     return {
       sceneIndex: input.sceneIndex,
@@ -101,7 +114,7 @@ export async function generateSceneVisual(
       imagePath,
       videoPath,
       assetType: 'video',
-      modelUsed: resolvedVideoModel ?? deps.videoAnimator!.name,
+      modelUsed: videoModelLabel,
       estimatedCostUsd,
     };
   }
@@ -109,14 +122,20 @@ export async function generateSceneVisual(
   const videoPath = deps.store.getScenePath(input.runId, input.sceneIndex, 'mp4');
   await fs.promises.rm(videoPath, { force: true });
 
-  deps.repo.addCost(input.runId, estimatedCostUsd);
+  deps.repo.recordCostEvent({
+    runId: input.runId,
+    stage: 'imagens',
+    tool: 'gemini_image',
+    model: resolvedImageModel,
+    amountUsd: imageCostUsd,
+  });
 
   return {
     sceneIndex: input.sceneIndex,
     assetPath: imagePath,
     imagePath,
     assetType: 'image',
-    modelUsed: input.imageModel ?? 'gemini-2.5-flash-image',
+    modelUsed: resolvedImageModel,
     estimatedCostUsd,
   };
 }

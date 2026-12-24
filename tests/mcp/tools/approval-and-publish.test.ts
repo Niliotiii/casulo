@@ -129,6 +129,9 @@ describe('submit_for_approval & publish_youtube_short guards', () => {
     expect(pub.actualPrivacyStatus).toBe('private');
     expect(pub.studioUrl).toBe('https://studio.youtube.com/video/vid1/edit');
     expect(repo.getRun('r2')?.status).toBe('UPLOADED_PRIVATE');
+    expect(repo.listCostEventsForRun('r2')).toEqual([
+      expect.objectContaining({ stage: 'publicacao', tool: 'gemini_llm' }),
+    ]);
 
     const historyRow = db
       .prepare('SELECT * FROM published_history WHERE run_id = ?')

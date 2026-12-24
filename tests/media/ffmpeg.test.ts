@@ -308,4 +308,40 @@ describe('FFmpeg short renderer', () => {
     expect(magic[0]).toBe(0xff);
     expect(magic[1]).toBe(0xd8);
   });
+
+  it('falls back to t=0 on short videos, re-encodes with lower quality when oversized, and rejects missing video', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'casulo-thumb-edge-'));
+    tmpDirs.push(dir);
+    const shortMp4 = path.join(dir, 'short.mp4');
+    const thumbPath = path.join(dir, 'thumb.jpg');
+
+    // Very short (0.2s) detailed video so seeking to 1.5s falls back to t=0 and q=2 > q=6 size
+    execFileSync(ffmpegBin, [
+      '-y',
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=s=540x960:d=0.2',
+      '-c:v',
+      'libx264',
+      '-pix_fmt',
+      'yuv420p',
+      shortMp4,
+    ]);
+
+    // First extract at normal 2MB cap using ts=1.5 (> 0.2s duration => falls back to t=0)
+    await extractVideoThumbnail(shortMp4, thumbPath, 1.5);
+    const highQualitySize = fs.statSync(thumbPath).size;
+    expect(highQualitySize).toBeGreaterThan(20_000);
+
+    // Trigger re-encode at -q:v 6 by setting maxBytes below highQualitySize (must also use t=0, not 1.5!)
+    await extractVideoThumbnail(shortMp4, thumbPath, 1.5, highQualitySize - 1);
+    const lowerQualitySize = fs.statSync(thumbPath).size;
+    expect(lowerQualitySize).toBeGreaterThan(500);
+    expect(lowerQualitySize).toBeLessThan(highQualitySize);
+
+    await expect(
+      extractVideoThumbnail(path.join(dir, 'missing.mp4'), thumbPath, 0.5),
+    ).rejects.toThrow(/not found/i);
+  });
 });

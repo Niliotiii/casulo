@@ -442,13 +442,17 @@ export async function extractVideoThumbnail(
   videoPath: string,
   outputJpegPath: string,
   timestampSec = 0.5,
+  maxBytes = YOUTUBE_THUMBNAIL_MAX_BYTES,
 ): Promise<string> {
   if (!fs.existsSync(videoPath)) {
     throw new Error(`Video file not found for thumbnail extraction: ${videoPath}`);
   }
   fs.mkdirSync(path.dirname(outputJpegPath), { recursive: true });
+  fs.rmSync(outputJpegPath, { force: true });
   const ffmpegBin = resolveFfmpegBin();
   const safeTs = Number.isFinite(timestampSec) && timestampSec >= 0 ? timestampSec : 0.5;
+  const safeMaxBytes =
+    Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : YOUTUBE_THUMBNAIL_MAX_BYTES;
 
   const runExtract = async (ts: number, quality: number): Promise<void> => {
     await execFileAsync(
@@ -464,6 +468,10 @@ export async function extractVideoThumbnail(
         videoPath,
         '-frames:v',
         '1',
+        '-pix_fmt',
+        'yuvj420p',
+        '-strict',
+        '-1',
         '-q:v',
         String(quality),
         '-update',
@@ -474,16 +482,29 @@ export async function extractVideoThumbnail(
     );
   };
 
-  await runExtract(safeTs, 2);
+  let usedTs = safeTs;
+  try {
+    await runExtract(usedTs, 2);
+  } catch (err) {
+    if (usedTs === 0) {
+      throw err;
+    }
+    usedTs = 0;
+    await runExtract(usedTs, 2);
+  }
   if (!fs.existsSync(outputJpegPath) || fs.statSync(outputJpegPath).size === 0) {
-    await runExtract(0, 2);
+    usedTs = 0;
+    await runExtract(usedTs, 2);
   }
   if (!fs.existsSync(outputJpegPath) || fs.statSync(outputJpegPath).size === 0) {
     throw new Error(`FFmpeg did not produce a thumbnail JPEG from ${videoPath}`);
   }
 
-  if (fs.statSync(outputJpegPath).size >= YOUTUBE_THUMBNAIL_MAX_BYTES) {
-    await runExtract(safeTs, 6);
+  if (fs.statSync(outputJpegPath).size >= safeMaxBytes) {
+    await runExtract(usedTs, 6);
+  }
+  if (fs.statSync(outputJpegPath).size >= safeMaxBytes) {
+    await runExtract(usedTs, 12);
   }
 
   return outputJpegPath;

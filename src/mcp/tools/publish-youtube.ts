@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import type { ResearchDossier, ScriptStoryboard } from '../../types.js';
@@ -240,13 +241,28 @@ export async function publishYoutubeShort(
         } catch {
           const fallbackScene1 = deps.store.getScenePath(input.runId, 1, 'png');
           if (deps.store.exists(fallbackScene1)) {
-            thumbnailPath = fallbackScene1;
+            const sizeBytes = fs.statSync(fallbackScene1).size;
+            if (sizeBytes < 2_000_000) {
+              thumbnailPath = fallbackScene1;
+            } else {
+              try {
+                const compressed = await extractFn(fallbackScene1, candidateJpeg, 0);
+                if (fs.existsSync(compressed) && fs.statSync(compressed).size < 2_000_000) {
+                  thumbnailPath = compressed;
+                }
+              } catch {
+                thumbnailWarning =
+                  'Fallback scene-1.png excede o limite de 2 MB do YouTube e não pôde ser comprimido.';
+              }
+            }
           }
         }
 
         if (!thumbnailPath) {
           thumbnailApplied = false;
-          thumbnailWarning = 'Não foi possível extrair o frame nem localizar scene-1.png para miniatura.';
+          thumbnailWarning =
+            thumbnailWarning ??
+            'Não foi possível extrair o frame nem localizar scene-1.png (< 2 MB) para miniatura.';
         } else {
           const processed =
             typeof deps.youtube.waitForVideoProcessed === 'function'

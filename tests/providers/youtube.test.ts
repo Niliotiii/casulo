@@ -91,7 +91,7 @@ describe('YouTubePublisher', () => {
     }
   });
 
-  it('returns false when video processing fails or times out', async () => {
+  it('returns false when video processing fails, terminates, or times out, and handles PNG/missing thumbnails', async () => {
     const failedClient = {
       videos: {
         insert: vi.fn(),
@@ -100,9 +100,54 @@ describe('YouTubePublisher', () => {
         }),
       },
     };
-    const pub = new YouTubePublisher(failedClient as never);
+    const pubFail = new YouTubePublisher(failedClient as never);
     expect(
-      await pub.waitForVideoProcessed('vid_fail', { timeoutMs: 200, pollIntervalMs: 10 }),
+      await pubFail.waitForVideoProcessed('vid_fail', { timeoutMs: 200, pollIntervalMs: 10 }),
     ).toBe(false);
+
+    const terminatedClient = {
+      videos: {
+        insert: vi.fn(),
+        list: vi.fn().mockResolvedValue({
+          data: { items: [{ id: 'vid_term', processingDetails: { processingStatus: 'terminated' } }] },
+        }),
+      },
+    };
+    expect(
+      await new YouTubePublisher(terminatedClient as never).waitForVideoProcessed('vid_term', {
+        timeoutMs: 200,
+        pollIntervalMs: 10,
+      }),
+    ).toBe(false);
+
+    const timeoutList = vi.fn().mockResolvedValue({
+      data: { items: [{ id: 'vid_slow', processingDetails: { processingStatus: 'processing' } }] },
+    });
+    const setThumbMock = vi.fn().mockResolvedValue({ data: { items: [{}] } });
+    const pubSlow = new YouTubePublisher({
+      videos: { insert: vi.fn(), list: timeoutList },
+      thumbnails: { set: setThumbMock },
+    } as never);
+    expect(
+      await pubSlow.waitForVideoProcessed('vid_slow', { timeoutMs: 35, pollIntervalMs: 15 }),
+    ).toBe(false);
+    expect(timeoutList.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+    const pngFile = path.join(os.tmpdir(), `yt-thumb-${Date.now()}.png`);
+    fs.writeFileSync(pngFile, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    try {
+      await pubSlow.setThumbnail('vid_slow', pngFile);
+      expect(setThumbMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          videoId: 'vid_slow',
+          media: expect.objectContaining({ mimeType: 'image/png' }),
+        }),
+      );
+      await expect(pubSlow.setThumbnail('vid_slow', `${pngFile}.missing`)).rejects.toThrow(
+        /not found/i,
+      );
+    } finally {
+      fs.unlinkSync(pngFile);
+    }
   });
 });

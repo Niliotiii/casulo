@@ -357,5 +357,83 @@ describe('submit_for_approval & publish_youtube_short guards', () => {
     expect(res403.thumbnailApplied).toBe(false);
     expect(res403.thumbnailWarning).toMatch(/403|thumbnail/i);
     expect(repo.getRun('r_thumb_403')?.status).toBe('PUBLISHED');
+    expect(repo.getPublishedByRunId('r_thumb_403')?.youtubeVideoId).toBe('vid_403');
+
+    // Skips oversized (>2MB) scene-1.png fallback when JPEG re-compression also fails
+    repo.createRun({
+      id: 'r_thumb_big',
+      slotKey: 's_big',
+      replacementCount: 0,
+      category: 'financas',
+      topic: 'PNG gigante',
+      status: 'APPROVED',
+    });
+    await store.ensureRunDir('r_thumb_big');
+    fs.writeFileSync(store.getOutputVideoPath('r_thumb_big', 1), Buffer.from('mp4'));
+    fs.writeFileSync(store.getScenePath('r_thumb_big', 1, 'png'), Buffer.alloc(2_100_000, 1));
+
+    const youtubeBig = {
+      uploadShort: vi.fn().mockResolvedValue({
+        videoId: 'vid_big',
+        url: 'https://youtube.com/shorts/vid_big',
+        studioUrl: 'https://studio.youtube.com/video/vid_big/edit',
+        actualPrivacyStatus: 'public',
+        publishedAt: '2026-12-24T14:06:00.000Z',
+      }),
+      waitForVideoProcessed: vi.fn().mockResolvedValue(true),
+      setThumbnail: vi.fn(),
+    };
+    const resBig = await publishYoutubeShort(
+      {
+        repo,
+        store,
+        youtube: youtubeBig as never,
+        gemini: {} as never,
+        extractThumbnail: vi.fn().mockRejectedValue(new Error('ffmpeg fail')),
+      },
+      { runId: 'r_thumb_big', title: 'Big #Shorts', description: 'D', hashtags: ['#Shorts'] },
+    );
+    expect(youtubeBig.setThumbnail).not.toHaveBeenCalled();
+    expect(resBig.thumbnailApplied).toBe(false);
+    expect(resBig.thumbnailWarning).toMatch(/2 MB|miniatura/i);
+    expect(repo.getRun('r_thumb_big')?.status).toBe('PUBLISHED');
+
+    // Skips setThumbnail when waitForVideoProcessed returns false
+    repo.createRun({
+      id: 'r_thumb_timeout',
+      slotKey: 's_to',
+      replacementCount: 0,
+      category: 'tecnologia',
+      topic: 'Timeout',
+      status: 'APPROVED',
+    });
+    await store.ensureRunDir('r_thumb_timeout');
+    fs.writeFileSync(store.getOutputVideoPath('r_thumb_timeout', 1), Buffer.from('mp4'));
+
+    const youtubeTimeout = {
+      uploadShort: vi.fn().mockResolvedValue({
+        videoId: 'vid_to',
+        url: 'https://youtube.com/shorts/vid_to',
+        studioUrl: 'https://studio.youtube.com/video/vid_to/edit',
+        actualPrivacyStatus: 'public',
+        publishedAt: '2026-12-24T14:07:00.000Z',
+      }),
+      waitForVideoProcessed: vi.fn().mockResolvedValue(false),
+      setThumbnail: vi.fn(),
+    };
+    const resTo = await publishYoutubeShort(
+      {
+        repo,
+        store,
+        youtube: youtubeTimeout as never,
+        gemini: {} as never,
+        extractThumbnail: extractThumb,
+      },
+      { runId: 'r_thumb_timeout', title: 'TO #Shorts', description: 'D', hashtags: ['#Shorts'] },
+    );
+    expect(youtubeTimeout.setThumbnail).not.toHaveBeenCalled();
+    expect(resTo.thumbnailApplied).toBe(false);
+    expect(resTo.thumbnailWarning).toBeTruthy();
+    expect(repo.getPublishedByRunId('r_thumb_timeout')?.youtubeVideoId).toBe('vid_to');
   });
 });

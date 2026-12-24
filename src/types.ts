@@ -194,6 +194,13 @@ export interface DashboardFilter {
   nowIso?: string;
 }
 
+export interface YouTubeStatsSyncStatus {
+  syncedAt: string | null;
+  syncedCount: number;
+  needsReauth: boolean;
+  error: string | null;
+}
+
 export interface DashboardSummary {
   totalRuns: number;
   published: number;
@@ -211,6 +218,13 @@ export interface DashboardSummary {
   effectiveCostPerPublishedUsd: number | null;
   wastedCostUsd: number;
   wastedCostPct: number;
+  totalViews: number;
+  avgViewsPerPublished: number | null;
+  totalLikes: number;
+  totalComments: number;
+  engagementRatePct: number | null;
+  costPer1kViewsUsd: number | null;
+  viewsSyncedAt: string | null;
 }
 
 export interface DashboardStageRow {
@@ -239,6 +253,8 @@ export interface DashboardCategoryRow {
   discarded: number;
   failed: number;
   costUsd: number;
+  views: number;
+  likes: number;
 }
 
 export interface DashboardDailyPoint {
@@ -271,6 +287,10 @@ export interface DashboardVideoRow {
   revisionCount: number;
   costUsd: number;
   youtubeUrl: string | null;
+  viewCount: number | null;
+  likeCount: number | null;
+  commentCount: number | null;
+  statsSyncedAt: string | null;
   lastError: string | null;
   breakdown: DashboardVideoBreakdownItem[];
 }

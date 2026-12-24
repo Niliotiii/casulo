@@ -204,6 +204,8 @@ export class CasuloRepository {
   private readonly listCostEventsByRunStmt: Database.Statement;
   private readonly countCostEventsByRunStmt: Database.Statement;
   private readonly listAllRunsStmt: Database.Statement;
+  private readonly listPublishedStmt: Database.Statement;
+  private readonly upsertYouTubeStatsStmt: Database.Statement;
 
   constructor(private readonly db: Database.Database) {
     this.insertRunStmt = db.prepare(`
@@ -336,6 +338,23 @@ export class CasuloRepository {
     );
 
     this.listAllRunsStmt = db.prepare('SELECT * FROM runs ORDER BY created_at DESC, rowid DESC');
+
+    this.listPublishedStmt = db.prepare(`
+      SELECT * FROM published_history
+      ORDER BY published_at DESC, rowid DESC
+    `);
+
+    this.upsertYouTubeStatsStmt = db.prepare(`
+      INSERT INTO youtube_video_stats (
+        youtube_video_id, run_id, view_count, like_count, comment_count, synced_at
+      ) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(youtube_video_id) DO UPDATE SET
+        run_id = excluded.run_id,
+        view_count = excluded.view_count,
+        like_count = excluded.like_count,
+        comment_count = excluded.comment_count,
+        synced_at = excluded.synced_at
+    `);
   }
 
   createRun(input: CreateRunInput): RunRecord {
@@ -736,6 +755,62 @@ export class CasuloRepository {
     return rows.map(mapRunRow);
   }
 
+  listPublishedVideos(): PublishedRecord[] {
+    const rows = this.listPublishedStmt.all() as Array<{
+      id: string;
+      run_id: string;
+      category: Category;
+      topic: string;
+      hook_formula: string;
+      youtube_video_id: string;
+      youtube_url: string;
+      title: string;
+      published_at: string;
+    }>;
+    return rows.map((row) => ({
+      id: row.id,
+      runId: row.run_id,
+      category: row.category,
+      topic: row.topic,
+      hookFormula: row.hook_formula,
+      youtubeVideoId: row.youtube_video_id,
+      youtubeUrl: row.youtube_url,
+      title: row.title,
+      publishedAt: row.published_at,
+    }));
+  }
+
+  upsertYouTubeVideoStats(
+    items: Array<{
+      youtubeVideoId: string;
+      runId: string;
+      viewCount: number;
+      likeCount: number;
+      commentCount: number;
+      syncedAt: string;
+    }>,
+  ): number {
+    if (items.length === 0) {
+      return 0;
+    }
+    const tx = this.db.transaction((): number => {
+      let count = 0;
+      for (const item of items) {
+        this.upsertYouTubeStatsStmt.run(
+          item.youtubeVideoId,
+          item.runId,
+          Math.max(0, Math.floor(item.viewCount)),
+          Math.max(0, Math.floor(item.likeCount)),
+          Math.max(0, Math.floor(item.commentCount)),
+          item.syncedAt,
+        );
+        count += 1;
+      }
+      return count;
+    });
+    return tx();
+  }
+
   getDashboardMetrics(filter: DashboardFilter = {}): DashboardMetricsData {
     const nowMs = filter.nowIso ? Date.parse(filter.nowIso) : Date.now();
     const cutoffMs =
@@ -778,15 +853,41 @@ export class CasuloRepository {
 
     const publishedRows = this.db
       .prepare(
-        'SELECT run_id, youtube_url FROM published_history ORDER BY published_at DESC, rowid DESC',
+        'SELECT run_id, youtube_video_id, youtube_url FROM published_history ORDER BY published_at DESC, rowid DESC',
       )
-      .all() as Array<{ run_id: string; youtube_url: string }>;
+      .all() as Array<{ run_id: string; youtube_video_id: string; youtube_url: string }>;
     const youtubeUrlByRun = new Map<string, string>();
+    const youtubeVideoIdByRun = new Map<string, string>();
     for (const row of publishedRows) {
       if (!youtubeUrlByRun.has(row.run_id)) {
         youtubeUrlByRun.set(row.run_id, row.youtube_url);
+        youtubeVideoIdByRun.set(row.run_id, row.youtube_video_id);
       }
     }
+
+    const ytStatsRows = this.db
+      .prepare(
+        'SELECT youtube_video_id, run_id, view_count, like_count, comment_count, synced_at FROM youtube_video_stats',
+      )
+      .all() as Array<{
+      youtube_video_id: string;
+      run_id: string;
+      view_count: number;
+      like_count: number;
+      comment_count: number;
+      synced_at: string;
+    }>;
+    const ytStatsByVideoId = new Map(
+      ytStatsRows.map((row) => [
+        row.youtube_video_id,
+        {
+          viewCount: Number(row.view_count ?? 0),
+          likeCount: Number(row.like_count ?? 0),
+          commentCount: Number(row.comment_count ?? 0),
+          syncedAt: row.synced_at,
+        },
+      ]),
+    );
 
     const allEventRows = this.db
       .prepare('SELECT * FROM cost_events ORDER BY created_at ASC, id ASC')
@@ -817,6 +918,10 @@ export class CasuloRepository {
     let inProgress = 0;
     let totalCostUsd = 0;
     let wastedCostUsd = 0;
+    let totalViews = 0;
+    let totalLikes = 0;
+    let totalComments = 0;
+    let viewsSyncedAt: string | null = null;
 
     const categoryMap = new Map<Category, DashboardCategoryRow>();
     for (const cat of CATEGORIES) {
@@ -827,6 +932,8 @@ export class CasuloRepository {
         discarded: 0,
         failed: 0,
         costUsd: 0,
+        views: 0,
+        likes: 0,
       });
     }
 
@@ -906,6 +1013,19 @@ export class CasuloRepository {
         }
       }
 
+      const ytVideoId = youtubeVideoIdByRun.get(run.id);
+      const ytStats = ytVideoId ? ytStatsByVideoId.get(ytVideoId) : undefined;
+      if (ytStats) {
+        totalViews += ytStats.viewCount;
+        totalLikes += ytStats.likeCount;
+        totalComments += ytStats.commentCount;
+        catEntry.views += ytStats.viewCount;
+        catEntry.likes += ytStats.likeCount;
+        if (!viewsSyncedAt || ytStats.syncedAt > viewsSyncedAt) {
+          viewsSyncedAt = ytStats.syncedAt;
+        }
+      }
+
       videos.push({
         id: run.id,
         createdAt: run.createdAt,
@@ -917,6 +1037,10 @@ export class CasuloRepository {
         revisionCount: revCount,
         costUsd: roundUsd(cost),
         youtubeUrl: youtubeUrlByRun.get(run.id) ?? null,
+        viewCount: ytStats ? ytStats.viewCount : null,
+        likeCount: ytStats ? ytStats.likeCount : null,
+        commentCount: ytStats ? ytStats.commentCount : null,
+        statsSyncedAt: ytStats ? ytStats.syncedAt : null,
         lastError: run.lastError ?? null,
         breakdown: [...breakdownMap.values()].sort(
           (a, b) => b.costUsd - a.costUsd || b.calls - a.calls,
@@ -1004,6 +1128,18 @@ export class CasuloRepository {
           roundedTotalCost > 0
             ? Number(((roundedWastedCost / roundedTotalCost) * 100).toFixed(2))
             : 0,
+        totalViews,
+        avgViewsPerPublished:
+          published > 0 ? Number((totalViews / published).toFixed(1)) : null,
+        totalLikes,
+        totalComments,
+        engagementRatePct:
+          totalViews > 0
+            ? Number((((totalLikes + totalComments) / totalViews) * 100).toFixed(2))
+            : null,
+        costPer1kViewsUsd:
+          totalViews > 0 ? roundUsd((roundedTotalCost / totalViews) * 1000) : null,
+        viewsSyncedAt,
       },
       byStage,
       byTool,

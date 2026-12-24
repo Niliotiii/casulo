@@ -59,6 +59,15 @@ CREATE TABLE IF NOT EXISTS cost_events (
   created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS youtube_video_stats (
+  youtube_video_id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  view_count INTEGER NOT NULL DEFAULT 0,
+  like_count INTEGER NOT NULL DEFAULT 0,
+  comment_count INTEGER NOT NULL DEFAULT 0,
+  synced_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status);
 CREATE INDEX IF NOT EXISTS idx_runs_telegram_message_id ON runs(telegram_message_id);
 CREATE INDEX IF NOT EXISTS idx_runs_telegram_video_message_id ON runs(telegram_video_message_id);
@@ -67,6 +76,7 @@ CREATE INDEX IF NOT EXISTS idx_cost_events_run_id ON cost_events(run_id);
 CREATE INDEX IF NOT EXISTS idx_cost_events_stage ON cost_events(stage);
 CREATE INDEX IF NOT EXISTS idx_cost_events_tool ON cost_events(tool);
 CREATE INDEX IF NOT EXISTS idx_cost_events_created_at ON cost_events(created_at);
+CREATE INDEX IF NOT EXISTS idx_youtube_video_stats_run_id ON youtube_video_stats(run_id);
 `;
 
 export function openDatabase(dbPath: string): Database.Database {

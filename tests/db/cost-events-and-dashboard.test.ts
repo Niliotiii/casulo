@@ -86,6 +86,13 @@ describe('cost_events, dashboard analytics, and historical backfill', () => {
       effectiveCostPerPublishedUsd: null,
       wastedCostUsd: 0,
       wastedCostPct: 0,
+      totalViews: 0,
+      avgViewsPerPublished: null,
+      totalLikes: 0,
+      totalComments: 0,
+      engagementRatePct: null,
+      costPer1kViewsUsd: null,
+      viewsSyncedAt: null,
     });
     expect(metrics.byStage).toEqual([]);
     expect(metrics.byTool).toEqual([]);

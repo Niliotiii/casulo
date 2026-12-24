@@ -6,7 +6,10 @@ import { google } from 'googleapis';
 const PORT = 3333;
 const REDIRECT_PATH = '/oauth2callback';
 const REDIRECT_URI = `http://localhost:${PORT}${REDIRECT_PATH}`;
-const SCOPES = ['https://www.googleapis.com/auth/youtube.upload'];
+const SCOPES = [
+  'https://www.googleapis.com/auth/youtube.upload',
+  'https://www.googleapis.com/auth/youtube.readonly',
+];
 
 async function main(): Promise<void> {
   dotenv.config();

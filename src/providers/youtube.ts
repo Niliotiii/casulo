@@ -28,6 +28,13 @@ export interface YouTubeOAuthCredentials {
   refreshToken?: string;
 }
 
+export interface YouTubeVideoStats {
+  videoId: string;
+  viewCount: number;
+  likeCount: number;
+  commentCount: number;
+}
+
 function isYoutubeClient(value: unknown): value is youtube_v3.Youtube {
   return Boolean(value && typeof value === 'object' && 'videos' in value);
 }
@@ -50,6 +57,51 @@ export class YouTubePublisher {
     }
 
     this.client = null;
+  }
+
+  isConfigured(): boolean {
+    return this.client !== null;
+  }
+
+  async getVideoStatistics(videoIds: string[]): Promise<YouTubeVideoStats[]> {
+    if (!this.client) {
+      throw new Error(
+        'YouTube OAuth credentials (YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET, YOUTUBE_REFRESH_TOKEN) are required to fetch statistics',
+      );
+    }
+
+    const uniqueIds = [...new Set(videoIds.map((id) => id.trim()).filter(Boolean))];
+    if (uniqueIds.length === 0) {
+      return [];
+    }
+
+    const results: YouTubeVideoStats[] = [];
+    const BATCH_SIZE = 50;
+
+    for (let i = 0; i < uniqueIds.length; i += BATCH_SIZE) {
+      const batch = uniqueIds.slice(i, i + BATCH_SIZE);
+      const response = await withRetry(() =>
+        this.client!.videos.list({
+          part: ['statistics'],
+          id: batch,
+        }),
+      );
+
+      for (const item of response.data.items ?? []) {
+        if (!item.id) {
+          continue;
+        }
+        const stats = item.statistics;
+        results.push({
+          videoId: item.id,
+          viewCount: Math.max(0, Number(stats?.viewCount ?? 0) || 0),
+          likeCount: Math.max(0, Number(stats?.likeCount ?? 0) || 0),
+          commentCount: Math.max(0, Number(stats?.commentCount ?? 0) || 0),
+        });
+      }
+    }
+
+    return results;
   }
 
   async uploadShort(input: YouTubeUploadInput): Promise<YouTubeUploadResult> {

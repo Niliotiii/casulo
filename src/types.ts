@@ -139,3 +139,146 @@ export interface PublishedRecord {
   title: string;
   publishedAt: string;
 }
+
+export const COST_STAGES = [
+  'pesquisa',
+  'roteiro',
+  'narracao',
+  'imagens',
+  'animacao_ia',
+  'revisao',
+  'publicacao',
+  'legado',
+] as const;
+export type CostStage = (typeof COST_STAGES)[number];
+
+export const COST_TOOLS = [
+  'gemini_search',
+  'gemini_llm',
+  'gemini_image',
+  'gemini_tts',
+  'groq_whisper',
+  'fal_video',
+  'legacy',
+] as const;
+export type CostTool = (typeof COST_TOOLS)[number];
+
+export interface RecordCostEventInput {
+  runId: string;
+  stage: CostStage;
+  tool: CostTool;
+  model: string;
+  amountUsd: number;
+  isEstimatedBackfill?: boolean;
+  createdAt?: string;
+}
+
+export interface CostEventRecord {
+  id: number;
+  runId: string;
+  stage: CostStage;
+  tool: CostTool;
+  model: string;
+  amountUsd: number;
+  isEstimatedBackfill: boolean;
+  createdAt: string;
+}
+
+export type DashboardStatusFilter = RunStatus | 'PUBLISHED_ALL' | 'IN_PROGRESS';
+
+export interface DashboardFilter {
+  days?: number | 'all';
+  category?: Category;
+  status?: DashboardStatusFilter;
+  nowIso?: string;
+}
+
+export interface DashboardSummary {
+  totalRuns: number;
+  published: number;
+  uploadedPrivate: number;
+  discarded: number;
+  withRevisions: number;
+  totalRevisions: number;
+  pendingApproval: number;
+  failed: number;
+  inProgress: number;
+  approvalRatePct: number | null;
+  failureRatePct: number | null;
+  totalCostUsd: number;
+  avgCostPerRunUsd: number;
+  effectiveCostPerPublishedUsd: number | null;
+  wastedCostUsd: number;
+  wastedCostPct: number;
+}
+
+export interface DashboardStageRow {
+  stage: CostStage;
+  label: string;
+  costUsd: number;
+  sharePct: number;
+  calls: number;
+  avgCostUsd: number;
+}
+
+export interface DashboardToolRow {
+  tool: CostTool;
+  model: string;
+  label: string;
+  costUsd: number;
+  sharePct: number;
+  calls: number;
+  avgCostUsd: number;
+}
+
+export interface DashboardCategoryRow {
+  category: Category;
+  generated: number;
+  published: number;
+  discarded: number;
+  failed: number;
+  costUsd: number;
+}
+
+export interface DashboardDailyPoint {
+  date: string;
+  generated: number;
+  published: number;
+  discarded: number;
+  costUsd: number;
+}
+
+export interface DashboardVideoBreakdownItem {
+  stage: CostStage;
+  stageLabel: string;
+  tool: CostTool;
+  toolLabel: string;
+  model: string;
+  costUsd: number;
+  calls: number;
+  isEstimated: boolean;
+}
+
+export interface DashboardVideoRow {
+  id: string;
+  createdAt: string;
+  category: Category;
+  topic: string | null;
+  hookFormula: string | null;
+  status: RunStatus;
+  version: number;
+  revisionCount: number;
+  costUsd: number;
+  youtubeUrl: string | null;
+  lastError: string | null;
+  breakdown: DashboardVideoBreakdownItem[];
+}
+
+export interface DashboardMetricsData {
+  summary: DashboardSummary;
+  byStage: DashboardStageRow[];
+  byTool: DashboardToolRow[];
+  byCategory: DashboardCategoryRow[];
+  dailySeries: DashboardDailyPoint[];
+  videos: DashboardVideoRow[];
+}

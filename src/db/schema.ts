@@ -48,10 +48,25 @@ CREATE TABLE IF NOT EXISTS settings (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS cost_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  stage TEXT NOT NULL,
+  tool TEXT NOT NULL,
+  model TEXT NOT NULL,
+  amount_usd REAL NOT NULL DEFAULT 0,
+  is_estimated_backfill INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status);
 CREATE INDEX IF NOT EXISTS idx_runs_telegram_message_id ON runs(telegram_message_id);
 CREATE INDEX IF NOT EXISTS idx_runs_telegram_video_message_id ON runs(telegram_video_message_id);
 CREATE INDEX IF NOT EXISTS idx_runs_created_at ON runs(created_at);
+CREATE INDEX IF NOT EXISTS idx_cost_events_run_id ON cost_events(run_id);
+CREATE INDEX IF NOT EXISTS idx_cost_events_stage ON cost_events(stage);
+CREATE INDEX IF NOT EXISTS idx_cost_events_tool ON cost_events(tool);
+CREATE INDEX IF NOT EXISTS idx_cost_events_created_at ON cost_events(created_at);
 `;
 
 export function openDatabase(dbPath: string): Database.Database {

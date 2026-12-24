@@ -1,13 +1,85 @@
 import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
-import type {
-  Category,
-  PublishedRecord,
-  RevisionPlan,
-  RunOverrides,
-  RunRecord,
-  RunStatus,
+import {
+  CATEGORIES,
+  type Category,
+  type CostEventRecord,
+  type CostStage,
+  type CostTool,
+  type DashboardCategoryRow,
+  type DashboardDailyPoint,
+  type DashboardFilter,
+  type DashboardMetricsData,
+  type DashboardStageRow,
+  type DashboardToolRow,
+  type DashboardVideoBreakdownItem,
+  type DashboardVideoRow,
+  type PublishedRecord,
+  type RecordCostEventInput,
+  type RevisionPlan,
+  type RunOverrides,
+  type RunRecord,
+  type RunStatus,
 } from '../types.js';
+
+const STAGE_LABELS: Record<CostStage, string> = {
+  pesquisa: 'Pesquisa Web',
+  roteiro: 'Roteiro',
+  narracao: 'Narração & Legendas',
+  imagens: 'Imagens (Cenas)',
+  animacao_ia: 'Animação IA (Vídeo)',
+  revisao: 'Revisão / Ajuste',
+  publicacao: 'Publicação (Metadados)',
+  legado: 'Histórico (Legado)',
+};
+
+const TOOL_LABELS: Record<CostTool, string> = {
+  gemini_search: 'Gemini Search',
+  gemini_llm: 'Gemini LLM',
+  gemini_image: 'Gemini Imagem',
+  gemini_tts: 'Gemini TTS',
+  groq_whisper: 'Groq Whisper',
+  fal_video: 'fal.ai Vídeo IA',
+  legacy: 'Legado',
+};
+
+const IN_PROGRESS_STATUSES = new Set<RunStatus>([
+  'PENDING',
+  'RESEARCHING',
+  'SCRIPTING',
+  'PRODUCING',
+  'REVISING',
+  'APPROVED',
+  'PUBLISHING',
+]);
+
+interface CostEventRow {
+  id: number;
+  run_id: string;
+  stage: CostStage;
+  tool: CostTool;
+  model: string;
+  amount_usd: number;
+  is_estimated_backfill: number;
+  created_at: string;
+}
+
+function mapCostEventRow(row: CostEventRow): CostEventRecord {
+  return {
+    id: row.id,
+    runId: row.run_id,
+    stage: row.stage,
+    tool: row.tool,
+    model: row.model,
+    amountUsd: Number(row.amount_usd ?? 0),
+    isEstimatedBackfill: row.is_estimated_backfill === 1,
+    createdAt: row.created_at,
+  };
+}
+
+function roundUsd(value: number): number {
+  return Number(value.toFixed(6));
+}
 
 export interface CreateRunInput {
   id: string;
@@ -108,6 +180,10 @@ export class CasuloRepository {
   private readonly getSettingStmt: Database.Statement;
   private readonly upsertSettingStmt: Database.Statement;
   private readonly deleteSettingStmt: Database.Statement;
+  private readonly insertCostEventStmt: Database.Statement;
+  private readonly listCostEventsByRunStmt: Database.Statement;
+  private readonly countCostEventsByRunStmt: Database.Statement;
+  private readonly listAllRunsStmt: Database.Statement;
 
   constructor(private readonly db: Database.Database) {
     this.insertRunStmt = db.prepare(`
@@ -222,6 +298,24 @@ export class CasuloRepository {
     `);
 
     this.deleteSettingStmt = db.prepare('DELETE FROM settings WHERE key = ?');
+
+    this.insertCostEventStmt = db.prepare(`
+      INSERT INTO cost_events (
+        run_id, stage, tool, model, amount_usd, is_estimated_backfill, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    this.listCostEventsByRunStmt = db.prepare(`
+      SELECT * FROM cost_events
+      WHERE run_id = ?
+      ORDER BY created_at ASC, id ASC
+    `);
+
+    this.countCostEventsByRunStmt = db.prepare(
+      'SELECT COUNT(*) AS count FROM cost_events WHERE run_id = ?',
+    );
+
+    this.listAllRunsStmt = db.prepare('SELECT * FROM runs ORDER BY created_at DESC, rowid DESC');
   }
 
   createRun(input: CreateRunInput): RunRecord {
@@ -539,6 +633,363 @@ export class CasuloRepository {
       totalUsd: Number(totalUsd.toFixed(6)),
       totalRuns: rows.length,
       publishedRuns,
+    };
+  }
+
+  recordCostEvent(input: RecordCostEventInput): CostEventRecord {
+    const safeAmount =
+      Number.isFinite(input.amountUsd) && input.amountUsd >= 0 ? roundUsd(input.amountUsd) : 0;
+    const createdAt = input.createdAt ?? new Date().toISOString();
+    const isEstimated = input.isEstimatedBackfill ? 1 : 0;
+
+    const tx = this.db.transaction((): CostEventRecord => {
+      const updateResult = this.addCostStmt.run(safeAmount, createdAt, input.runId);
+      if (updateResult.changes === 0) {
+        throw new Error(`Run not found: ${input.runId}`);
+      }
+      const insertResult = this.insertCostEventStmt.run(
+        input.runId,
+        input.stage,
+        input.tool,
+        input.model,
+        safeAmount,
+        isEstimated,
+        createdAt,
+      );
+      return {
+        id: Number(insertResult.lastInsertRowid),
+        runId: input.runId,
+        stage: input.stage,
+        tool: input.tool,
+        model: input.model,
+        amountUsd: safeAmount,
+        isEstimatedBackfill: Boolean(isEstimated),
+        createdAt,
+      };
+    });
+
+    return tx();
+  }
+
+  insertBackfillCostEvents(
+    runId: string,
+    events: Array<Omit<RecordCostEventInput, 'runId'>>,
+  ): number {
+    if (events.length === 0) {
+      return 0;
+    }
+
+    const tx = this.db.transaction((): number => {
+      const existing = this.countCostEventsByRunStmt.get(runId) as { count: number };
+      if (existing.count > 0) {
+        return 0;
+      }
+      let inserted = 0;
+      for (const evt of events) {
+        const safeAmount =
+          Number.isFinite(evt.amountUsd) && evt.amountUsd >= 0 ? roundUsd(evt.amountUsd) : 0;
+        const createdAt = evt.createdAt ?? new Date().toISOString();
+        this.insertCostEventStmt.run(
+          runId,
+          evt.stage,
+          evt.tool,
+          evt.model,
+          safeAmount,
+          1,
+          createdAt,
+        );
+        inserted += 1;
+      }
+      return inserted;
+    });
+
+    return tx();
+  }
+
+  listCostEventsForRun(runId: string): CostEventRecord[] {
+    const rows = this.listCostEventsByRunStmt.all(runId) as CostEventRow[];
+    return rows.map(mapCostEventRow);
+  }
+
+  listAllRuns(): RunRecord[] {
+    const rows = this.listAllRunsStmt.all() as RunRow[];
+    return rows.map(mapRunRow);
+  }
+
+  getDashboardMetrics(filter: DashboardFilter = {}): DashboardMetricsData {
+    const nowMs = filter.nowIso ? Date.parse(filter.nowIso) : Date.now();
+    const cutoffMs =
+      typeof filter.days === 'number' && Number.isFinite(filter.days) && filter.days > 0
+        ? nowMs - filter.days * MS_PER_DAY
+        : null;
+
+    const allRuns = this.listAllRuns();
+    const filteredRuns = allRuns.filter((run) => {
+      if (cutoffMs !== null && Date.parse(run.createdAt) < cutoffMs) {
+        return false;
+      }
+      if (filter.category && run.category !== filter.category) {
+        return false;
+      }
+      if (filter.status) {
+        if (filter.status === 'PUBLISHED_ALL') {
+          if (run.status !== 'PUBLISHED' && run.status !== 'UPLOADED_PRIVATE') {
+            return false;
+          }
+        } else if (filter.status === 'IN_PROGRESS') {
+          if (!IN_PROGRESS_STATUSES.has(run.status)) {
+            return false;
+          }
+        } else if (run.status !== filter.status) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    const filteredRunIds = new Set(filteredRuns.map((r) => r.id));
+
+    const revisionRows = this.db
+      .prepare('SELECT run_id, COUNT(*) AS count FROM run_revisions GROUP BY run_id')
+      .all() as Array<{ run_id: string; count: number }>;
+    const revisionCountByRun = new Map<string, number>(
+      revisionRows.map((row) => [row.run_id, Number(row.count)]),
+    );
+
+    const publishedRows = this.db
+      .prepare(
+        'SELECT run_id, youtube_url FROM published_history ORDER BY published_at DESC, rowid DESC',
+      )
+      .all() as Array<{ run_id: string; youtube_url: string }>;
+    const youtubeUrlByRun = new Map<string, string>();
+    for (const row of publishedRows) {
+      if (!youtubeUrlByRun.has(row.run_id)) {
+        youtubeUrlByRun.set(row.run_id, row.youtube_url);
+      }
+    }
+
+    const allEventRows = this.db
+      .prepare('SELECT * FROM cost_events ORDER BY created_at ASC, id ASC')
+      .all() as CostEventRow[];
+    const eventsByRun = new Map<string, CostEventRecord[]>();
+    const filteredEvents: CostEventRecord[] = [];
+    for (const row of allEventRows) {
+      if (!filteredRunIds.has(row.run_id)) {
+        continue;
+      }
+      const mapped = mapCostEventRow(row);
+      filteredEvents.push(mapped);
+      const list = eventsByRun.get(mapped.runId);
+      if (list) {
+        list.push(mapped);
+      } else {
+        eventsByRun.set(mapped.runId, [mapped]);
+      }
+    }
+
+    let published = 0;
+    let uploadedPrivate = 0;
+    let discarded = 0;
+    let withRevisions = 0;
+    let totalRevisions = 0;
+    let pendingApproval = 0;
+    let failed = 0;
+    let inProgress = 0;
+    let totalCostUsd = 0;
+    let wastedCostUsd = 0;
+
+    const categoryMap = new Map<Category, DashboardCategoryRow>();
+    for (const cat of CATEGORIES) {
+      categoryMap.set(cat, {
+        category: cat,
+        generated: 0,
+        published: 0,
+        discarded: 0,
+        failed: 0,
+        costUsd: 0,
+      });
+    }
+
+    const dailyMap = new Map<string, DashboardDailyPoint>();
+    const videos: DashboardVideoRow[] = [];
+
+    for (const run of filteredRuns) {
+      const cost = Number(run.estimatedCostUsd ?? 0);
+      totalCostUsd += cost;
+
+      const isPub = run.status === 'PUBLISHED' || run.status === 'UPLOADED_PRIVATE';
+      if (isPub) {
+        published += 1;
+        if (run.status === 'UPLOADED_PRIVATE') {
+          uploadedPrivate += 1;
+        }
+      } else if (run.status === 'DISCARDED') {
+        discarded += 1;
+        wastedCostUsd += cost;
+      } else if (run.status === 'AWAITING_APPROVAL') {
+        pendingApproval += 1;
+      } else if (run.status === 'FAILED') {
+        failed += 1;
+        wastedCostUsd += cost;
+      } else if (IN_PROGRESS_STATUSES.has(run.status)) {
+        inProgress += 1;
+      }
+
+      const revCount = revisionCountByRun.get(run.id) ?? 0;
+      totalRevisions += revCount;
+      if (revCount > 0 || run.version > 1) {
+        withRevisions += 1;
+      }
+
+      const catEntry = categoryMap.get(run.category)!;
+      catEntry.generated += 1;
+      if (isPub) catEntry.published += 1;
+      if (run.status === 'DISCARDED') catEntry.discarded += 1;
+      if (run.status === 'FAILED') catEntry.failed += 1;
+      catEntry.costUsd = roundUsd(catEntry.costUsd + cost);
+
+      const dateKey = run.createdAt.slice(0, 10);
+      const dayEntry = dailyMap.get(dateKey) ?? {
+        date: dateKey,
+        generated: 0,
+        published: 0,
+        discarded: 0,
+        costUsd: 0,
+      };
+      dayEntry.generated += 1;
+      if (isPub) dayEntry.published += 1;
+      if (run.status === 'DISCARDED') dayEntry.discarded += 1;
+      dayEntry.costUsd = roundUsd(dayEntry.costUsd + cost);
+      dailyMap.set(dateKey, dayEntry);
+
+      // Per-video breakdown grouped by (stage, tool, model)
+      const runEvents = eventsByRun.get(run.id) ?? [];
+      const breakdownMap = new Map<string, DashboardVideoBreakdownItem>();
+      for (const evt of runEvents) {
+        const key = `${evt.stage}|${evt.tool}|${evt.model}`;
+        const existing = breakdownMap.get(key);
+        if (existing) {
+          existing.costUsd = roundUsd(existing.costUsd + evt.amountUsd);
+          existing.calls += 1;
+          existing.isEstimated = existing.isEstimated || evt.isEstimatedBackfill;
+        } else {
+          breakdownMap.set(key, {
+            stage: evt.stage,
+            stageLabel: STAGE_LABELS[evt.stage] ?? evt.stage,
+            tool: evt.tool,
+            toolLabel: TOOL_LABELS[evt.tool] ?? evt.tool,
+            model: evt.model,
+            costUsd: roundUsd(evt.amountUsd),
+            calls: 1,
+            isEstimated: evt.isEstimatedBackfill,
+          });
+        }
+      }
+
+      videos.push({
+        id: run.id,
+        createdAt: run.createdAt,
+        category: run.category,
+        topic: run.topic ?? null,
+        hookFormula: run.hookFormula ?? null,
+        status: run.status,
+        version: run.version,
+        revisionCount: revCount,
+        costUsd: roundUsd(cost),
+        youtubeUrl: youtubeUrlByRun.get(run.id) ?? null,
+        lastError: run.lastError ?? null,
+        breakdown: [...breakdownMap.values()].sort(
+          (a, b) => b.costUsd - a.costUsd || b.calls - a.calls,
+        ),
+      });
+    }
+
+    // Aggregate by stage and by tool+model
+    const totalEventsUsd = filteredEvents.reduce((sum, e) => sum + e.amountUsd, 0);
+    const stageAgg = new Map<CostStage, { costUsd: number; calls: number }>();
+    const toolAgg = new Map<string, { tool: CostTool; model: string; costUsd: number; calls: number }>();
+
+    for (const evt of filteredEvents) {
+      const s = stageAgg.get(evt.stage) ?? { costUsd: 0, calls: 0 };
+      s.costUsd = roundUsd(s.costUsd + evt.amountUsd);
+      s.calls += 1;
+      stageAgg.set(evt.stage, s);
+
+      const tKey = `${evt.tool}|${evt.model}`;
+      const t = toolAgg.get(tKey) ?? {
+        tool: evt.tool,
+        model: evt.model,
+        costUsd: 0,
+        calls: 0,
+      };
+      t.costUsd = roundUsd(t.costUsd + evt.amountUsd);
+      t.calls += 1;
+      toolAgg.set(tKey, t);
+    }
+
+    const byStage: DashboardStageRow[] = [...stageAgg.entries()]
+      .map(([stage, v]) => ({
+        stage,
+        label: STAGE_LABELS[stage] ?? stage,
+        costUsd: roundUsd(v.costUsd),
+        sharePct:
+          totalEventsUsd > 0 ? Number(((v.costUsd / totalEventsUsd) * 100).toFixed(2)) : 0,
+        calls: v.calls,
+        avgCostUsd: v.calls > 0 ? roundUsd(v.costUsd / v.calls) : 0,
+      }))
+      .sort((a, b) => b.costUsd - a.costUsd || b.calls - a.calls || a.stage.localeCompare(b.stage));
+
+    const byTool: DashboardToolRow[] = [...toolAgg.values()]
+      .map((v) => ({
+        tool: v.tool,
+        model: v.model,
+        label: TOOL_LABELS[v.tool] ?? v.tool,
+        costUsd: roundUsd(v.costUsd),
+        sharePct:
+          totalEventsUsd > 0 ? Number(((v.costUsd / totalEventsUsd) * 100).toFixed(2)) : 0,
+        calls: v.calls,
+        avgCostUsd: v.calls > 0 ? roundUsd(v.costUsd / v.calls) : 0,
+      }))
+      .sort(
+        (a, b) =>
+          b.costUsd - a.costUsd ||
+          b.calls - a.calls ||
+          `${a.tool}:${a.model}`.localeCompare(`${b.tool}:${b.model}`),
+      );
+
+    const totalRuns = filteredRuns.length;
+    const decided = published + discarded;
+    const roundedTotalCost = roundUsd(totalCostUsd);
+    const roundedWastedCost = roundUsd(wastedCostUsd);
+
+    return {
+      summary: {
+        totalRuns,
+        published,
+        uploadedPrivate,
+        discarded,
+        withRevisions,
+        totalRevisions,
+        pendingApproval,
+        failed,
+        inProgress,
+        approvalRatePct: decided > 0 ? Number(((published / decided) * 100).toFixed(2)) : null,
+        failureRatePct: totalRuns > 0 ? Number(((failed / totalRuns) * 100).toFixed(2)) : null,
+        totalCostUsd: roundedTotalCost,
+        avgCostPerRunUsd: totalRuns > 0 ? roundUsd(roundedTotalCost / totalRuns) : 0,
+        effectiveCostPerPublishedUsd:
+          published > 0 ? roundUsd(roundedTotalCost / published) : null,
+        wastedCostUsd: roundedWastedCost,
+        wastedCostPct:
+          roundedTotalCost > 0
+            ? Number(((roundedWastedCost / roundedTotalCost) * 100).toFixed(2))
+            : 0,
+      },
+      byStage,
+      byTool,
+      byCategory: [...categoryMap.values()],
+      dailySeries: [...dailyMap.values()].sort((a, b) => a.date.localeCompare(b.date)),
+      videos,
     };
   }
 }

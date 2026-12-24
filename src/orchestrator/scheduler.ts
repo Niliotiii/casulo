@@ -7,6 +7,7 @@ import type { PipelineOrchestrator } from './pipeline.js';
 export const SCHEDULER_PAUSED_KEY = 'scheduler_paused';
 export const DAILY_CLEANUP_CRON = '0 3 * * *';
 export const DAILY_PRICING_SYNC_CRON = '0 6 * * *';
+export const YOUTUBE_STATS_SYNC_CRON = '0 */6 * * *';
 
 function formatDateInTimezone(date: Date, timezone: string): string {
   return new Intl.DateTimeFormat('en-CA', {
@@ -23,6 +24,7 @@ export interface PipelineSchedulerDeps {
   store: ArtifactStore;
   config: Pick<AppConfig, 'cronSchedules' | 'timezone' | 'retentionDays'>;
   syncPricing?: () => Promise<unknown>;
+  syncYouTubeStats?: () => Promise<unknown>;
   onError?: (context: string, err: unknown) => void;
 }
 
@@ -85,6 +87,19 @@ export class PipelineScheduler {
       );
       this.tasks.push(pricingTask);
     }
+
+    if (this.deps.syncYouTubeStats) {
+      const youtubeStatsTask = cron.schedule(
+        YOUTUBE_STATS_SYNC_CRON,
+        () => {
+          void this.runYouTubeStatsSync().catch((err) => {
+            this.reportError('YouTube stats sync', err);
+          });
+        },
+        { timezone },
+      );
+      this.tasks.push(youtubeStatsTask);
+    }
   }
 
   stop(): void {
@@ -127,6 +142,13 @@ export class PipelineScheduler {
       return;
     }
     await this.deps.syncPricing();
+  }
+
+  async runYouTubeStatsSync(): Promise<void> {
+    if (!this.deps.syncYouTubeStats) {
+      return;
+    }
+    await this.deps.syncYouTubeStats();
   }
 
   private reportError(context: string, err: unknown): void {

@@ -23,6 +23,7 @@ import { YouTubePublisher } from './providers/youtube.js';
 import { ArtifactStore } from './storage/artifacts.js';
 import { createTelegramBot, type TelegramController } from './telegram/bot.js';
 import { loadSavedPricingSnapshot, syncDailyPricing } from './utils/pricing-sync.js';
+import { syncYouTubeStats } from './utils/youtube-stats-sync.js';
 
 export interface CreateHttpServerOptions {
   webhookHandler?: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
@@ -83,7 +84,8 @@ export function createHttpServer(options: CreateHttpServerOptions): http.Server 
         (pathname === '/' ||
           pathname === '/dashboard' ||
           pathname === '/dashboard/' ||
-          pathname === '/api/dashboard')
+          pathname === '/api/dashboard' ||
+          pathname === '/api/dashboard/sync-youtube')
       ) {
         await options.dashboardHandler(req, res);
         return;
@@ -190,12 +192,15 @@ async function bootstrap(): Promise<void> {
       falModelsToTrack: [config.falVideoModel],
     });
 
+  const runYouTubeStatsSync = () => syncYouTubeStats({ repo, youtube });
+
   const scheduler = new PipelineScheduler({
     orchestrator,
     repo,
     store,
     config,
     syncPricing: runPricingSync,
+    syncYouTubeStats: runYouTubeStatsSync,
   });
 
   const telegram = createTelegramBot({
@@ -216,6 +221,7 @@ async function bootstrap(): Promise<void> {
     repo,
     config,
     scheduler,
+    syncYouTubeStats: runYouTubeStatsSync,
   });
 
   const server = createHttpServer({
@@ -249,6 +255,20 @@ async function bootstrap(): Promise<void> {
     })
     .catch((err) => {
       console.error('[casulo] Initial pricing sync error:', err);
+    });
+
+  void runYouTubeStatsSync()
+    .then((status) => {
+      if (status.needsReauth) {
+        console.warn('[casulo] YouTube stats sync needs youtube.readonly scope (run npm run auth:youtube)');
+      } else if (status.error) {
+        console.warn(`[casulo] YouTube stats sync notice: ${status.error}`);
+      } else {
+        console.log(`[casulo] YouTube stats synced: ${status.syncedCount} video(s)`);
+      }
+    })
+    .catch((err) => {
+      console.error('[casulo] Initial YouTube stats sync error:', err);
     });
 
   let shuttingDown = false;

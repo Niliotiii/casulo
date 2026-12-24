@@ -245,6 +245,12 @@ describe('dashboard HTTP handler & embedded HTML view', () => {
         falVideoModel: 'minimax/h3-max/image-to-video',
       },
       scheduler: { isPaused: () => false },
+      syncYouTubeStats: async () => ({
+        syncedAt: '2026-12-24T13:35:00.000Z',
+        syncedCount: 2,
+        needsReauth: false,
+        error: null,
+      }),
     });
 
     const server = createHttpServer({
@@ -274,6 +280,10 @@ describe('dashboard HTTP handler & embedded HTML view', () => {
     const apiRes = await fetch(`${baseUrl}/api/dashboard`);
     expect(apiRes.status).toBe(200);
     expect(await apiRes.json()).toMatchObject({ summary: { totalRuns: 0 } });
+
+    const syncRes = await fetch(`${baseUrl}/api/dashboard/sync-youtube`, { method: 'POST' });
+    expect(syncRes.status).toBe(200);
+    expect(await syncRes.json()).toMatchObject({ syncedCount: 2, needsReauth: false });
 
     const unknownRes = await fetch(`${baseUrl}/does-not-exist`);
     expect(unknownRes.status).toBe(404);

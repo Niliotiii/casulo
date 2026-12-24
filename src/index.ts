@@ -22,7 +22,11 @@ import { GeminiProvider } from './providers/gemini.js';
 import { GeminiTtsProvider } from './providers/tts.js';
 import { YouTubePublisher } from './providers/youtube.js';
 import { ArtifactStore } from './storage/artifacts.js';
-import { createTelegramBot, type TelegramController } from './telegram/bot.js';
+import {
+  createTelegramBot,
+  TELEGRAM_BOT_COMMANDS,
+  type TelegramController,
+} from './telegram/bot.js';
 import { loadSavedPricingSnapshot, syncDailyPricing } from './utils/pricing-sync.js';
 import { syncYouTubeStats } from './utils/youtube-stats-sync.js';
 
@@ -279,6 +283,15 @@ async function bootstrap(): Promise<void> {
     })
     .catch((err) => {
       console.error('[casulo] Initial YouTube stats sync error:', err);
+    });
+
+  void telegram.bot.api
+    .setMyCommands([...TELEGRAM_BOT_COMMANDS])
+    .then(() => {
+      console.log(`[casulo] Telegram command menu registered (${TELEGRAM_BOT_COMMANDS.length} commands)`);
+    })
+    .catch((err) => {
+      console.warn('[casulo] Failed to register Telegram command menu:', err);
     });
 
   let shuttingDown = false;

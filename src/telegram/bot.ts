@@ -195,17 +195,29 @@ function buildApprovalSummaryHtml(params: {
   return `${header}${scriptPrefix}${scriptSection}${footer}`;
 }
 
+export const TELEGRAM_BOT_COMMANDS = [
+  { command: 'comandos', description: 'Lista todos os comandos disponíveis' },
+  { command: 'gerar', description: 'Gera um Short manual (opcional: categoria)' },
+  { command: 'status', description: 'Fila pendente, publicados, falhas e agendador' },
+  { command: 'custos', description: 'Resumo de custos em US$ e R$ e câmbio' },
+  { command: 'config', description: 'Modelos ativos, 2.5D, cron e limites' },
+  { command: 'pausar', description: 'Pausa os agendamentos automáticos' },
+  { command: 'retomar', description: 'Retoma os agendamentos automáticos' },
+  { command: 'ajuda', description: 'Exibe a ajuda e o guia de revisão' },
+] as const;
+
 function getHelpText(): string {
   return [
-    'Comandos disponíveis:',
+    '📋 Comandos disponíveis:',
+    '• /comandos (ou /ajuda, /help) — lista todos os comandos disponíveis',
     '• /gerar [categoria] — inicia geração manual (financas, tecnologia, ciencia, historia)',
     '• /status — mostra fila pendente, falhas, publicados e estado do agendador',
     '• /custos — resumo de gastos em US$ e R$, câmbio atual e tabela fal.ai',
-    '• /config — exibe modelos padrão, horários cron, timezone e limites',
+    '• /config — exibe modelos padrão, 2.5D, 2 estágios, horários cron e limites',
     '• /pausar — pausa os agendamentos automáticos',
     '• /retomar — retoma os agendamentos automáticos',
     '',
-    'Para ajustar um vídeo pendente, clique em "✏️ Reprovar / Ajustar" ou responda diretamente à mensagem do vídeo ou do resumo.',
+    '🎬 Nas prévias: use "✅ Publicar (2.5D)", "✨ Animar gancho IA", "✏️ Reprovar / Ajustar" (ou responda direto à mensagem) e "🗑️ Descartar".',
   ].join('\n');
 }
 
@@ -232,6 +244,10 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
       return;
     }
     await next();
+  });
+
+  bot.command(['comandos', 'ajuda', 'help', 'start'], async (ctx) => {
+    await ctx.reply(getHelpText());
   });
 
   bot.command('gerar', async (ctx) => {

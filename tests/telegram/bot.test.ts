@@ -708,6 +708,18 @@ describe('Telegram bot, webhook security, and HTTP entrypoint', () => {
     expect(custosText).toContain('Resumo de custos');
     expect(custosText).toContain('R$');
     expect(custosText).toContain('USD/BRL');
+
+    for (const [idx, cmd] of ['/comandos', '/ajuda', '/help'].entries()) {
+      await h.controller.bot.handleUpdate(textUpdate(57 + idx, OWNER_CHAT_ID, cmd));
+      const helpText = String(h.apiCalls[h.apiCalls.length - 1].payload.text);
+      expect(helpText).toContain('/comandos');
+      expect(helpText).toContain('/gerar');
+      expect(helpText).toContain('/status');
+      expect(helpText).toContain('/custos');
+      expect(helpText).toContain('/config');
+      expect(helpText).toContain('/pausar');
+      expect(helpText).toContain('/retomar');
+    }
   });
 
   it('does not send duplicate error replies when orchestrator already notified the owner', async () => {

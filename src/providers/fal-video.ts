@@ -127,6 +127,7 @@ export class FalVideoAnimator implements VideoAnimator {
     const imageUrl = `data:${mimeType};base64,${imageBytes.toString('base64')}`;
 
     const isKling = /kling/i.test(model);
+    const isH3Max = /h3-max/i.test(model);
     const payload: Record<string, unknown> = {
       prompt: input.prompt,
       image_url: imageUrl,
@@ -136,6 +137,9 @@ export class FalVideoAnimator implements VideoAnimator {
       payload.aspect_ratio = '9:16';
       payload.negative_prompt = 'blur, distort, low quality, text, watermark, morphing faces';
       payload.cfg_scale = 0.5;
+    } else if (isH3Max) {
+      payload.resolution = '768P';
+      payload.duration = 5;
     }
 
     const submitUrl = `${FAL_QUEUE_BASE_URL}/${model}`;

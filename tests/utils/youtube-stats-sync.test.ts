@@ -174,4 +174,79 @@ describe('YouTube statistics sync & dashboard audience metrics', () => {
     expect(metrics.summary.engagementRatePct).toBeNull();
     expect(metrics.summary.costPer1kViewsUsd).toBeNull();
   });
+
+  it('preserves existing rows on deleted videos, upserts updates/inserts, and detects GaxiosError 403 scopes', async () => {
+    const db = openDatabase(':memory:');
+    cleanups.push(() => db.close());
+    const repo = new CasuloRepository(db);
+
+    for (const [runId, vid] of [
+      ['r_del', 'yt_deleted'],
+      ['r_upd', 'yt_updated'],
+      ['r_new', 'yt_new'],
+    ] as const) {
+      repo.createRun({ id: runId, slotKey: `s_${runId}`, status: 'PUBLISHED', category: 'ciencia' });
+      repo.recordPublished({
+        runId,
+        category: 'ciencia',
+        topic: runId,
+        hookFormula: 'E se...',
+        youtubeVideoId: vid,
+        youtubeUrl: `https://youtube.com/shorts/${vid}`,
+        title: runId,
+        publishedAt: '2026-12-24T10:00:00.000Z',
+      });
+    }
+
+    // First sync returns yt_deleted and yt_updated
+    await syncYouTubeStats({
+      repo,
+      youtube: {
+        isConfigured: () => true,
+        getVideoStatistics: vi.fn().mockResolvedValue([
+          { videoId: 'yt_deleted', viewCount: 200, likeCount: 10, commentCount: 1 },
+          { videoId: 'yt_updated', viewCount: 300, likeCount: 20, commentCount: 2 },
+        ]),
+      },
+    });
+
+    // Second sync omits yt_deleted, updates yt_updated, inserts yt_new
+    await syncYouTubeStats({
+      repo,
+      youtube: {
+        isConfigured: () => true,
+        getVideoStatistics: vi.fn().mockResolvedValue([
+          { videoId: 'yt_updated', viewCount: 450, likeCount: 35, commentCount: 5 },
+          { videoId: 'yt_new', viewCount: 100, likeCount: 8, commentCount: 0 },
+        ]),
+      },
+    });
+
+    const metrics = repo.getDashboardMetrics({ days: 'all' });
+    expect(metrics.videos.find((v) => v.id === 'r_del')?.viewCount).toBe(200);
+    expect(metrics.videos.find((v) => v.id === 'r_upd')?.viewCount).toBe(450);
+    expect(metrics.videos.find((v) => v.id === 'r_new')?.viewCount).toBe(100);
+    expect(metrics.summary.totalViews).toBe(750);
+
+    // GaxiosError shape: non-numeric string code + response.status=403 + structured reason
+    const gaxiosErr = Object.assign(new Error('Request failed with status code 403'), {
+      code: 'ERR_BAD_REQUEST',
+      response: {
+        status: 403,
+        data: {
+          error: {
+            details: [{ reason: 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' }],
+          },
+        },
+      },
+    });
+    const reauth = await syncYouTubeStats({
+      repo,
+      youtube: {
+        isConfigured: () => true,
+        getVideoStatistics: vi.fn().mockRejectedValue(gaxiosErr),
+      },
+    });
+    expect(reauth.needsReauth).toBe(true);
+  });
 });

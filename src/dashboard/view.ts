@@ -687,7 +687,7 @@ export function renderDashboardHtml(): string {
       const rows = data.byCategory || [];
       document.getElementById('category-table').innerHTML =
         '<table><thead><tr>' +
-          '<th>Categoria</th><th class="num">Gerados</th><th class="num">Pub.</th><th class="num">Desc.</th><th class="num">Views</th><th class="num">Custo (R$)</th>' +
+          '<th>Categoria</th><th class="num">Gerados</th><th class="num">Pub.</th><th class="num">Desc.</th><th class="num">Falhas</th><th class="num">Views</th><th class="num">Custo (R$)</th>' +
         '</tr></thead><tbody>' +
         rows.map(r =>
           '<tr>' +
@@ -695,6 +695,7 @@ export function renderDashboardHtml(): string {
             '<td class="num">' + esc(r.generated) + '</td>' +
             '<td class="num c-green">' + esc(r.published) + '</td>' +
             '<td class="num">' + esc(r.discarded) + '</td>' +
+            '<td class="num ' + (r.failed > 0 ? 'c-red' : '') + '">' + esc(r.failed) + '</td>' +
             '<td class="num c-purple">' + esc(fmtInt(r.views || 0)) + '</td>' +
             '<td class="num">' + esc(fmtBrl(r.costUsd, rate)) + '</td>' +
           '</tr>'
@@ -852,13 +853,16 @@ export function renderDashboardHtml(): string {
 
     document.getElementById('btn-sync-yt').addEventListener('click', async () => {
       const btn = document.getElementById('btn-sync-yt');
+      const bannerEl = document.getElementById('yt-banner');
       btn.disabled = true;
       btn.textContent = '⏳ Sincronizando...';
       try {
-        await fetch('/api/dashboard/sync-youtube', { method: 'POST', cache: 'no-store' });
+        const res = await fetch('/api/dashboard/sync-youtube', { method: 'POST', cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
         await loadDashboard();
       } catch (err) {
-        console.error(err);
+        bannerEl.style.display = 'block';
+        bannerEl.innerHTML = '<strong>YouTube Views:</strong> Erro ao sincronizar (' + esc(err && err.message ? err.message : String(err)) + ').';
       } finally {
         btn.disabled = false;
         btn.textContent = '▶ Sync YouTube';

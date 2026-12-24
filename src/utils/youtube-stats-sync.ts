@@ -39,17 +39,76 @@ function saveStatus(
   return status;
 }
 
+function extractHttpStatus(err: Record<string, unknown>): number | null {
+  const candidates = [
+    err.status,
+    err.statusCode,
+    err.code,
+    (err.response as Record<string, unknown> | undefined)?.status,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'number' && Number.isFinite(candidate)) {
+      return candidate;
+    }
+    if (typeof candidate === 'string' && /^\d{3}$/.test(candidate.trim())) {
+      return Number(candidate.trim());
+    }
+  }
+  return null;
+}
+
+function collectErrorReasons(err: Record<string, unknown>): string[] {
+  const reasons: string[] = [];
+  const topErrors = Array.isArray(err.errors) ? err.errors : [];
+  for (const item of topErrors) {
+    if (item && typeof item === 'object' && typeof (item as { reason?: unknown }).reason === 'string') {
+      reasons.push((item as { reason: string }).reason);
+    }
+  }
+  const respError = (
+    (err.response as { data?: { error?: { errors?: unknown[]; details?: unknown[] } } } | undefined)
+      ?.data?.error
+  );
+  for (const list of [respError?.errors, respError?.details]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (item && typeof item === 'object' && typeof (item as { reason?: unknown }).reason === 'string') {
+        reasons.push((item as { reason: string }).reason);
+      }
+    }
+  }
+  return reasons;
+}
+
 function isInsufficientPermissionError(err: unknown): boolean {
   if (!err || typeof err !== 'object') {
     return false;
   }
-  const rec = err as { code?: unknown; status?: unknown; message?: unknown };
-  const statusCode = Number(rec.code ?? rec.status);
+  const rec = err as Record<string, unknown>;
+  const statusCode = extractHttpStatus(rec);
   const msg = String(rec.message ?? '').toLowerCase();
-  if (statusCode === 403 && (msg.includes('insufficient') || msg.includes('permission') || msg.includes('scope'))) {
+  const reasons = collectErrorReasons(rec).map((r) => r.toLowerCase());
+
+  if (
+    reasons.some(
+      (r) =>
+        r.includes('insufficientpermissions') ||
+        r.includes('access_token_scope_insufficient') ||
+        r.includes('insufficient_scope'),
+    )
+  ) {
     return true;
   }
-  return msg.includes('insufficient authentication scopes') || msg.includes('insufficient permission');
+  if (
+    statusCode === 403 &&
+    (msg.includes('insufficient') || msg.includes('permission') || msg.includes('scope'))
+  ) {
+    return true;
+  }
+  return (
+    msg.includes('insufficient authentication scopes') ||
+    msg.includes('insufficient permission')
+  );
 }
 
 export interface SyncYouTubeStatsDeps {

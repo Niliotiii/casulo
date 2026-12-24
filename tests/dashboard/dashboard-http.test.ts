@@ -68,6 +68,8 @@ describe('dashboard HTTP handler & embedded HTML view', () => {
     expect(html).toContain('labelStride');
     expect(html).toContain('id="kpi-audience"');
     expect(html).toContain('id="btn-sync-yt"');
+    expect(html).toContain('<th class="num">Falhas</th><th class="num">Views</th>');
+    expect(html).toContain("if (!res.ok) throw new Error('HTTP ' + res.status)");
     expect(renderDashboardHtml()).toBe(html);
 
     const postRes = await fetch(`${srv.url}/api/dashboard`, { method: 'POST' });

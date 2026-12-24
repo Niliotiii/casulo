@@ -4,6 +4,7 @@ import { createDashboardHandler } from '../../src/dashboard/handler.js';
 import { renderDashboardHtml } from '../../src/dashboard/view.js';
 import { CasuloRepository } from '../../src/db/repository.js';
 import { openDatabase } from '../../src/db/schema.js';
+import { createHttpServer } from '../../src/index.js';
 import { resetPricingSnapshot, setActivePricingSnapshot } from '../../src/utils/cost.js';
 
 async function startTestServer(
@@ -170,5 +171,52 @@ describe('dashboard HTTP handler & embedded HTML view', () => {
     expect(badParamsRes.status).toBe(200);
     const badBody = (await badParamsRes.json()) as { summary: { totalRuns: number } };
     expect(badBody.summary.totalRuns).toBe(2);
+  });
+
+  it('routes /, /dashboard, /api/dashboard alongside /health and 404 in createHttpServer', async () => {
+    const db = openDatabase(':memory:');
+    cleanups.push(() => db.close());
+    const repo = new CasuloRepository(db);
+
+    const dashboardHandler = createDashboardHandler({
+      repo,
+      config: {
+        cronSchedules: ['0 9 * * *'],
+        timezone: 'America/Sao_Paulo',
+        falVideoModel: 'minimax/h3-max/image-to-video',
+      },
+      scheduler: { isPaused: () => false },
+    });
+
+    const server = createHttpServer({
+      dashboardHandler,
+      getHealth: () => ({ mode: 'polling' }),
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Failed to bind port');
+    }
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+
+    const healthRes = await fetch(`${baseUrl}/health`);
+    expect(healthRes.status).toBe(200);
+    expect(await healthRes.json()).toMatchObject({ status: 'ok', mode: 'polling' });
+
+    const rootRes = await fetch(`${baseUrl}/`, { redirect: 'manual' });
+    expect(rootRes.status).toBe(302);
+    expect(rootRes.headers.get('location')).toBe('/dashboard');
+
+    const dashRes = await fetch(`${baseUrl}/dashboard`);
+    expect(dashRes.status).toBe(200);
+    expect(await dashRes.text()).toContain('Efeito Borboleta');
+
+    const apiRes = await fetch(`${baseUrl}/api/dashboard`);
+    expect(apiRes.status).toBe(200);
+    expect(await apiRes.json()).toMatchObject({ summary: { totalRuns: 0 } });
+
+    const unknownRes = await fetch(`${baseUrl}/does-not-exist`);
+    expect(unknownRes.status).toBe(404);
   });
 });

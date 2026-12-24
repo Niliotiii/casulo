@@ -4,6 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { loadConfig } from './config.js';
+import { createDashboardHandler } from './dashboard/handler.js';
+import { backfillHistoricalCostEvents } from './db/cost-backfill.js';
 import { CasuloRepository } from './db/repository.js';
 import { openDatabase } from './db/schema.js';
 import { InternalMcpClient } from './mcp/client.js';
@@ -25,6 +27,7 @@ import { loadSavedPricingSnapshot, syncDailyPricing } from './utils/pricing-sync
 export interface CreateHttpServerOptions {
   webhookHandler?: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
   mcpHandler?: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+  dashboardHandler?: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
   getHealth?: () => Record<string, unknown>;
 }
 
@@ -75,6 +78,17 @@ export function createHttpServer(options: CreateHttpServerOptions): http.Server 
         return;
       }
 
+      if (
+        options.dashboardHandler &&
+        (pathname === '/' ||
+          pathname === '/dashboard' ||
+          pathname === '/dashboard/' ||
+          pathname === '/api/dashboard')
+      ) {
+        await options.dashboardHandler(req, res);
+        return;
+      }
+
       sendJson(res, 404, { error: 'Not Found' });
     })().catch((err) => {
       console.error('[http] unhandled request error:', err);
@@ -101,6 +115,17 @@ async function bootstrap(): Promise<void> {
   const repo = new CasuloRepository(db);
   loadSavedPricingSnapshot(repo);
   const store = new ArtifactStore(config.dataDir);
+  const backfill = await backfillHistoricalCostEvents(repo, store, {
+    llmModel: config.defaultLlmModel,
+    imageModel: config.defaultImageModel,
+    ttsModel: config.defaultTtsModel,
+    videoModel: config.falVideoModel,
+  });
+  if (backfill.runsBackfilled > 0) {
+    console.log(
+      `[casulo] Backfilled historical cost events: ${backfill.runsBackfilled} runs (${backfill.eventsInserted} events)`,
+    );
+  }
   const gemini = new GeminiProvider(config.geminiApiKey, {
     defaultLlmModel: config.defaultLlmModel,
     defaultImageModel: config.defaultImageModel,
@@ -187,12 +212,19 @@ async function bootstrap(): Promise<void> {
       ? createMcpHttpHandler(mcpServerFactory, config.mcpHttpToken)
       : undefined;
 
+  const dashboardHandler = createDashboardHandler({
+    repo,
+    config,
+    scheduler,
+  });
+
   const server = createHttpServer({
     webhookHandler:
       config.telegramMode === 'webhook' || config.telegramWebhookSecret
         ? telegram.webhookMiddleware()
         : undefined,
     mcpHandler,
+    dashboardHandler,
     getHealth: () => ({
       mode: config.telegramMode,
       schedulerPaused: scheduler.isPaused(),

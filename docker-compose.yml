@@ -10,7 +10,7 @@ services:
       MUSIC_DIR: /app/assets/music
       PORT: 3000
     ports:
-      - "${PORT:-3000}:3000"
+      - "${BIND_HOST:-127.0.0.1}:${PORT:-3000}:3000"
     volumes:
       - ./data:/app/data
       - ./assets/music:/app/assets/music:ro

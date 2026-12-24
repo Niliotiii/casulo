@@ -104,3 +104,9 @@ Ao combinar **Animação 2.5D real** (Parte 1) com **Aprovação em 2 estágios*
 1. **Testes unitários:** `fal-cutout.test.ts`, `ffmpeg.test.ts` (camada única 2.5D + paralaxe 2 camadas + transições variadas, incluindo render real no Docker com `libass`), `production-tools.test.ts` (`reuseExistingImage`), `pipeline.test.ts` (`DEFER_AI_VIDEO_TO_APPROVAL` + `animateHookAndResubmit`), `bot.test.ts` (botões Estágio 1 vs Estágio 2 + callback `animate_hook`).
 2. **Teste visual real:** re-renderizar 1 Short existente (`run_28d2905c` ou `run_e10e575f`) com o novo motor 2.5D + BiRefNet no Docker e gerar MP4 comparativo para inspeção.
 3. **Deploy:** `npm test && npx tsc --noEmit && npm run build && docker compose up -d --build` + validação de `/health`, `/api/dashboard` e logs.
+
+---
+
+## Medida Futura Registrada
+
+- **Troca de imagens para `fal-ai/flux-2/klein/9b` quando acabarem os créditos do Google:** documentada em [ROADMAP.md](../../ROADMAP.md) (leva o Estágio 1 para `~R$ 0,42/vídeo` / `~R$ 25/mês` com 2 Shorts/dia).

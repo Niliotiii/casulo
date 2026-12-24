@@ -160,9 +160,9 @@ export class PipelineOrchestrator {
     return this.executeNewRun({ slotKey, replacementCount: 0, category });
   }
 
-  async startManualRun(category?: Category): Promise<RunRecord> {
+  async startManualRun(category?: Category, customTopic?: string): Promise<RunRecord> {
     const slotKey = `manual:${new Date().toISOString()}`;
-    return this.executeNewRun({ slotKey, replacementCount: 0, category });
+    return this.executeNewRun({ slotKey, replacementCount: 0, category, customTopic });
   }
 
   async reviseRun(runId: string, feedbackText: string): Promise<RunRecord> {
@@ -816,6 +816,7 @@ export class PipelineOrchestrator {
     slotKey: string;
     replacementCount: number;
     category?: Category;
+    customTopic?: string;
     excludeTopicIds?: string[];
   }): Promise<RunRecord> {
     const runId = this.generateRunId();
@@ -832,6 +833,7 @@ export class PipelineOrchestrator {
     try {
       const pickArgs: Record<string, unknown> = {};
       if (params.category) pickArgs.category = params.category;
+      if (params.customTopic) pickArgs.customTopic = params.customTopic;
       if (params.excludeTopicIds && params.excludeTopicIds.length > 0) {
         pickArgs.excludeTopicIds = params.excludeTopicIds;
       }

@@ -100,6 +100,29 @@ function normalizeCategoryArg(raw: string): Category | null {
   return normalized as Category;
 }
 
+function parseGerarArgs(raw: string): { category?: Category; customTopic?: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return {};
+  }
+
+  const exactCategory = normalizeCategoryArg(trimmed);
+  if (exactCategory) {
+    return { category: exactCategory };
+  }
+
+  const match = /^([^\s:–—-]+)(?:[\s:–—-]+([\s\S]+))?$/.exec(trimmed);
+  if (match && match[1]) {
+    const leadingCategory = normalizeCategoryArg(match[1]);
+    if (leadingCategory) {
+      const rest = match[2]?.trim();
+      return rest ? { category: leadingCategory, customTopic: rest } : { category: leadingCategory };
+    }
+  }
+
+  return { customTopic: trimmed };
+}
+
 async function tryReadJson<T>(
   store: ArtifactStore,
   runId: string,
@@ -198,7 +221,7 @@ function buildApprovalSummaryHtml(params: {
 
 export const TELEGRAM_BOT_COMMANDS = [
   { command: 'comandos', description: 'Lista todos os comandos disponíveis' },
-  { command: 'gerar', description: 'Gera um Short manual (opcional: categoria)' },
+  { command: 'gerar', description: 'Gera Short (opcional: categoria e/ou tema)' },
   { command: 'status', description: 'Fila pendente, publicados, falhas e agendador' },
   { command: 'views', description: 'Ranking de views dos vídeos (maior para menor)' },
   { command: 'custos', description: 'Resumo de custos em US$ e R$ e câmbio' },
@@ -212,7 +235,7 @@ function getHelpText(): string {
   return [
     '📋 Comandos disponíveis:',
     '• /comandos (ou /ajuda, /help) — lista todos os comandos disponíveis',
-    '• /gerar [categoria] — inicia geração manual (financas, tecnologia, ciencia, historia)',
+    '• /gerar [categoria] [tema/contexto] — gera Short manual (ex.: /gerar ciencia, /gerar E se a Lua sumisse?, /gerar historia: E se Roma não caísse?)',
     '• /status — mostra fila pendente, falhas, publicados e estado do agendador',
     '• /views (ou /ranking) — ranking de views dos vídeos publicados (maior → menor)',
     '• /custos — resumo de gastos em US$ e R$, câmbio atual e tabela fal.ai',
@@ -255,26 +278,21 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
 
   bot.command('gerar', async (ctx) => {
     const rawArg = typeof ctx.match === 'string' ? ctx.match.trim() : '';
-    let category: Category | undefined;
-    if (rawArg.length > 0) {
-      const normalized = normalizeCategoryArg(rawArg);
-      if (!normalized) {
-        await ctx.reply(
-          `Categoria inválida: "${rawArg}". Use uma de: ${CATEGORIES.join(', ')}.`,
-        );
-        return;
-      }
-      category = normalized;
-    }
+    const { category, customTopic } = parseGerarArgs(rawArg);
 
-    await ctx.reply(
-      category
-        ? `⏳ Gerando novo Short na categoria "${category}"...`
-        : '⏳ Gerando novo Short...',
-    );
+    const statusMsg =
+      category && customTopic
+        ? `⏳ Gerando novo Short (${category}) sobre: "${truncateText(customTopic, 140)}"...`
+        : customTopic
+          ? `⏳ Gerando novo Short sobre: "${truncateText(customTopic, 140)}"...`
+          : category
+            ? `⏳ Gerando novo Short na categoria "${category}"...`
+            : '⏳ Gerando novo Short...';
+
+    await ctx.reply(statusMsg);
 
     try {
-      const run = await orchestrator.startManualRun(category);
+      const run = await orchestrator.startManualRun(category, customTopic);
       if (run.status !== 'AWAITING_APPROVAL') {
         await ctx.reply(
           `✅ Geração manual concluída: #${run.id} (${run.category}) — status: ${run.status}.`,

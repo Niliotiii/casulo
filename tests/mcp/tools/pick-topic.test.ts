@@ -102,4 +102,42 @@ describe('pick_topic MCP tool', () => {
     ).rejects.toThrow(/inédito/i);
     expect(gemini.generateStructuredJson).toHaveBeenCalledTimes(3);
   });
+
+  it('frames an explicit customTopic with inferred or explicit category without duplicate rejection', async () => {
+    const repo = new CasuloRepository(openDatabase(':memory:'));
+    repo.createRun({
+      id: 'r_existing',
+      slotKey: 's_existing',
+      replacementCount: 0,
+      category: 'ciencia',
+      topic: 'E se a Lua desaparecesse de repente?',
+      hookFormula: HOOK_FORMULAS[0],
+    });
+
+    const gemini = {
+      generateStructuredJson: vi.fn().mockResolvedValue({
+        category: 'ciencia',
+        topic: 'O desaparecimento súbito da Lua e o colapso das marés',
+        hookExample: 'O que aconteceria se a Lua desaparecesse hoje à noite?',
+        angle: 'Efeito imediato nas marés, rotação terrestre e clima global',
+        rationale: 'Tema solicitado diretamente pelo dono do canal',
+      }),
+    };
+
+    const picked = await pickTopic(
+      { repo, gemini: gemini as never },
+      { customTopic: 'E se a Lua desaparecesse de repente?' },
+    );
+    expect(picked.category).toBe('ciencia');
+    expect(picked.topic).toContain('Lua');
+    expect(picked.angle).toContain('marés');
+    expect(gemini.generateStructuredJson).toHaveBeenCalledTimes(1);
+
+    // Explicit category overrides LLM category
+    const pickedExplicit = await pickTopic(
+      { repo, gemini: gemini as never },
+      { category: 'historia', customTopic: 'E se a biblioteca de Alexandria não tivesse queimado?' },
+    );
+    expect(pickedExplicit.category).toBe('historia');
+  });
 });

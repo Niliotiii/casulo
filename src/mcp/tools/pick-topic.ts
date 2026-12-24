@@ -22,6 +22,7 @@ export const HOOK_FORMULAS = [
 
 export const pickTopicInputSchema = z.object({
   category: z.enum(CATEGORIES).optional(),
+  customTopic: z.string().trim().min(1).max(400).optional(),
   excludeTopicIds: z.array(z.string().min(1)).optional(),
 });
 
@@ -43,6 +44,14 @@ export interface PickTopicDeps {
 }
 
 const llmTopicCandidateSchema = z.object({
+  topic: z.string().min(1),
+  hookExample: z.string().min(1),
+  angle: z.string().min(1),
+  rationale: z.string().min(1),
+});
+
+const llmCustomTopicCandidateSchema = z.object({
+  category: z.enum(CATEGORIES),
   topic: z.string().min(1),
   hookExample: z.string().min(1),
   angle: z.string().min(1),
@@ -209,13 +218,62 @@ function buildPickTopicPrompt(
     .join('\n');
 }
 
+function buildCustomTopicPrompt(
+  customTopic: string,
+  hookFormula: string,
+  explicitCategory?: Category,
+): string {
+  const categoryInstruction = explicitCategory
+    ? `Categoria obrigatória: ${explicitCategory} (${CATEGORY_LABELS_PT[explicitCategory]}).`
+    : [
+        'Escolha a categoria mais adequada dentre exatamente estas 4 opções:',
+        ...CATEGORIES.map((c) => `- ${c}: ${CATEGORY_LABELS_PT[c]}`),
+      ].join('\n');
+
+  return [
+    'Você é o editor-chefe de um canal brasileiro de YouTube Shorts especulativos baseados em fatos reais.',
+    'O dono do canal pediu um TEMA / CONTEXTO ESPECÍFICO abaixo. Respeite fielmente a ideia solicitada, sem trocar de assunto.',
+    'Todos os campos devem estar em Português do Brasil (pt-BR).',
+    '',
+    `Tema/contexto solicitado pelo dono: "${customTopic}"`,
+    categoryInstruction,
+    `Fórmula de gancho sugerida: "${hookFormula}"`,
+    '',
+    'Regras:',
+    '- Mantenha o assunto exato pedido pelo dono no campo "topic" (pode refinar levemente para ficar claro e pesquisável na web, preservando todo o contexto pedido).',
+    '- No campo "angle", descreva o recorte factual + efeito dominó especulativo que deve guiar a pesquisa web e o roteiro.',
+    '- No campo "hookExample", escreva uma frase de abertura impactante usando a fórmula sugerida ou incorporando naturalmente a pergunta do dono.',
+    '',
+    'Responda EXCLUSIVAMENTE em JSON válido com os campos:',
+    '{ "category": "financas"|"tecnologia"|"ciencia"|"historia", "topic": string, "hookExample": string, "angle": string, "rationale": string }',
+  ].join('\n');
+}
+
 export async function pickTopic(
   deps: PickTopicDeps,
   rawInput: PickTopicInput = {},
 ): Promise<PickTopicOutput> {
   const input = pickTopicInputSchema.parse(rawInput);
-  const category = input.category ?? selectBalancedCategory(deps.repo);
   const hookFormula = selectHookFormula(deps.repo);
+
+  if (input.customTopic) {
+    const candidate = await deps.gemini.generateStructuredJson({
+      prompt: buildCustomTopicPrompt(input.customTopic, hookFormula, input.category),
+      schema: llmCustomTopicCandidateSchema,
+      model: deps.llmModel,
+      temperature: 0.4,
+    });
+    return {
+      category: input.category ?? candidate.category,
+      topic: candidate.topic.trim(),
+      hookFormula,
+      hookExample: candidate.hookExample.trim(),
+      angle: candidate.angle.trim(),
+      rationale: candidate.rationale.trim(),
+    };
+  }
+
+  const category = input.category ?? selectBalancedCategory(deps.repo);
   const excludedTopics = resolveExcludedTopics(deps.repo, input.excludeTopicIds);
 
   for (let attempt = 0; attempt <= MAX_DUPLICATE_RETRIES; attempt += 1) {

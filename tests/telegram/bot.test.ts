@@ -193,7 +193,7 @@ async function setupHarness(configOverrides: Partial<AppConfig> = {}) {
   };
 
   const orchestrator = {
-    startManualRun: vi.fn<(category?: RunRecord['category']) => Promise<RunRecord>>(),
+    startManualRun: vi.fn<(category?: RunRecord['category'], customTopic?: string) => Promise<RunRecord>>(),
     approveAndPublishRun: vi.fn<(runId: string) => Promise<RunRecord>>(),
     animateHookAndResubmit: vi.fn<(runId: string) => Promise<RunRecord>>(),
     reviseRun: vi.fn<(runId: string, feedbackText: string) => Promise<RunRecord>>(),
@@ -679,10 +679,24 @@ describe('Telegram bot, webhook security, and HTTP entrypoint', () => {
     });
 
     await h.controller.bot.handleUpdate(textUpdate(50, OWNER_CHAT_ID, '/gerar ciencia'));
-    expect(h.orchestrator.startManualRun).toHaveBeenCalledWith('ciencia');
+    expect(h.orchestrator.startManualRun).toHaveBeenCalledWith('ciencia', undefined);
 
-    await h.controller.bot.handleUpdate(textUpdate(51, OWNER_CHAT_ID, '/gerar invalida'));
-    expect(h.orchestrator.startManualRun).toHaveBeenCalledTimes(1);
+    await h.controller.bot.handleUpdate(
+      textUpdate(51, OWNER_CHAT_ID, '/gerar E se a Lua desaparecesse de repente?'),
+    );
+    expect(h.orchestrator.startManualRun).toHaveBeenLastCalledWith(
+      undefined,
+      'E se a Lua desaparecesse de repente?',
+    );
+
+    await h.controller.bot.handleUpdate(
+      textUpdate(510, OWNER_CHAT_ID, '/gerar história: E se Roma nunca tivesse caído?'),
+    );
+    expect(h.orchestrator.startManualRun).toHaveBeenLastCalledWith(
+      'historia',
+      'E se Roma nunca tivesse caído?',
+    );
+    expect(h.orchestrator.startManualRun).toHaveBeenCalledTimes(3);
 
     await h.controller.bot.handleUpdate(textUpdate(52, OWNER_CHAT_ID, '/pausar'));
     expect(h.scheduler.pause).toHaveBeenCalledTimes(1);

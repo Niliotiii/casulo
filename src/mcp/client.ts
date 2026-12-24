@@ -79,6 +79,8 @@ function extractTextFromContent(content: unknown): string {
   return parts.join('\n');
 }
 
+const DEFAULT_TOOL_TIMEOUT_MS = 300_000;
+
 export class InternalMcpClient {
   private readonly options: InternalMcpClientOptions;
   private readonly client: Client;
@@ -153,10 +155,14 @@ export class InternalMcpClient {
     args: Record<string, unknown> = {},
   ): Promise<T> {
     this.assertConnected();
-    const result = await this.client.callTool({
-      name,
-      arguments: args,
-    });
+    const result = await this.client.callTool(
+      {
+        name,
+        arguments: args,
+      },
+      undefined,
+      { timeout: DEFAULT_TOOL_TIMEOUT_MS },
+    );
 
     if (!('content' in result)) {
       return result.toolResult as T;

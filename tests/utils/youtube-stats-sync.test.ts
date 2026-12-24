@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CasuloRepository } from '../../src/db/repository.js';
 import { openDatabase } from '../../src/db/schema.js';
+import { PipelineScheduler, YOUTUBE_STATS_SYNC_CRON } from '../../src/orchestrator/scheduler.js';
 import { YouTubePublisher } from '../../src/providers/youtube.js';
 import {
   getYouTubeStatsSyncStatus,
@@ -248,5 +249,104 @@ describe('YouTube statistics sync & dashboard audience metrics', () => {
       },
     });
     expect(reauth.needsReauth).toBe(true);
+  });
+
+  it('coalesces concurrent syncYouTubeStats calls, sanitizes non-finite counts, preserves state on errors, and translates 403 in provider', async () => {
+    const db = openDatabase(':memory:');
+    cleanups.push(() => db.close());
+    const repo = new CasuloRepository(db);
+
+    // Unconfigured provider throws on getVideoStatistics; empty IDs return []
+    await expect(new YouTubePublisher().getVideoStatistics(['a'])).rejects.toThrow(/credentials/i);
+    const listMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        data: {
+          items: [
+            {
+              id: 'vid_clean',
+              statistics: { viewCount: 'Infinity', likeCount: '-5', commentCount: '12' },
+            },
+          ],
+        },
+      })
+      .mockRejectedValueOnce(Object.assign(new Error('Insufficient Permission'), { code: 403 }));
+    const provider = new YouTubePublisher({ videos: { insert: vi.fn(), list: listMock } } as never);
+    expect(await provider.getVideoStatistics(['  ', ''])).toEqual([]);
+    const sanitized = await provider.getVideoStatistics(['vid_clean', 'vid_clean']);
+    expect(sanitized).toEqual([
+      { videoId: 'vid_clean', viewCount: 0, likeCount: 0, commentCount: 12 },
+    ]);
+    await expect(provider.getVideoStatistics(['vid_403'])).rejects.toThrow(/auth:youtube/i);
+
+    // Empty published_history preserves existing needsReauth flag
+    repo.setSetting(
+      'youtube_stats_sync',
+      JSON.stringify({ syncedAt: null, syncedCount: 0, needsReauth: true, error: 'reauth' }),
+    );
+    const emptyRes = await syncYouTubeStats({
+      repo,
+      youtube: { isConfigured: () => true, getVideoStatistics: vi.fn() },
+    });
+    expect(emptyRes.needsReauth).toBe(true);
+
+    // Seed published video and test in-flight coalescing
+    repo.createRun({ id: 'r_coal', slotKey: 's1', status: 'PUBLISHED', category: 'tecnologia' });
+    repo.recordPublished({
+      runId: 'r_coal',
+      category: 'tecnologia',
+      topic: 'Coalesce',
+      hookFormula: 'E se...',
+      youtubeVideoId: 'yt_coal',
+      youtubeUrl: 'https://youtube.com/shorts/yt_coal',
+      title: 'Coalesce',
+      publishedAt: '2026-12-24T10:00:00.000Z',
+    });
+
+    let resolveStats!: (val: Array<{ videoId: string; viewCount: number; likeCount: number; commentCount: number }>) => void;
+    const statsMock = vi.fn(
+      () =>
+        new Promise<Array<{ videoId: string; viewCount: number; likeCount: number; commentCount: number }>>(
+          (resolve) => {
+            resolveStats = resolve;
+          },
+        ),
+    );
+    const ytSlow = { isConfigured: () => true, getVideoStatistics: statsMock };
+
+    const p1 = syncYouTubeStats({ repo, youtube: ytSlow });
+    const p2 = syncYouTubeStats({ repo, youtube: ytSlow });
+    expect(statsMock).toHaveBeenCalledTimes(1);
+    resolveStats([{ videoId: 'yt_coal', viewCount: 99, likeCount: 5, commentCount: 1 }]);
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.syncedCount).toBe(1);
+    expect(r2.syncedCount).toBe(1);
+
+    // Non-403 failure preserves previous syncedAt & syncedCount
+    const prevSyncedAt = r1.syncedAt;
+    const transientRes = await syncYouTubeStats({
+      repo,
+      youtube: {
+        isConfigured: () => true,
+        getVideoStatistics: vi.fn().mockRejectedValue(new Error('503 backend down')),
+      },
+    });
+    expect(transientRes.needsReauth).toBe(false);
+    expect(transientRes.syncedAt).toBe(prevSyncedAt);
+    expect(transientRes.syncedCount).toBe(1);
+    expect(transientRes.error).toContain('503 backend down');
+
+    // Scheduler invokes syncYouTubeStats via runYouTubeStatsSync and exports 6h cron
+    expect(YOUTUBE_STATS_SYNC_CRON).toBe('0 */6 * * *');
+    const syncSpy = vi.fn().mockResolvedValue(undefined);
+    const scheduler = new PipelineScheduler({
+      orchestrator: { startScheduledRun: vi.fn() },
+      repo,
+      store: {} as never,
+      config: { cronSchedules: ['0 9 * * *'], timezone: 'America/Sao_Paulo', retentionDays: 7 },
+      syncYouTubeStats: syncSpy,
+    });
+    await scheduler.runYouTubeStatsSync();
+    expect(syncSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -119,7 +119,9 @@ export interface SyncYouTubeStatsDeps {
   youtube: Pick<YouTubePublisher, 'isConfigured' | 'getVideoStatistics'>;
 }
 
-export async function syncYouTubeStats(
+const inFlightByRepo = new WeakMap<object, Promise<YouTubeStatsSyncStatus>>();
+
+async function executeSyncYouTubeStats(
   deps: SyncYouTubeStatsDeps,
 ): Promise<YouTubeStatsSyncStatus> {
   const previous = getYouTubeStatsSyncStatus(deps.repo);
@@ -138,8 +140,8 @@ export async function syncYouTubeStats(
     return saveStatus(deps.repo, {
       syncedAt: new Date().toISOString(),
       syncedCount: 0,
-      needsReauth: false,
-      error: null,
+      needsReauth: previous.needsReauth,
+      error: previous.needsReauth ? previous.error : null,
     });
   }
 
@@ -196,4 +198,20 @@ export async function syncYouTubeStats(
       error: `Falha ao sincronizar visualizações do YouTube: ${message}`,
     });
   }
+}
+
+export function syncYouTubeStats(
+  deps: SyncYouTubeStatsDeps,
+): Promise<YouTubeStatsSyncStatus> {
+  const existing = inFlightByRepo.get(deps.repo);
+  if (existing) {
+    return existing;
+  }
+  const promise = executeSyncYouTubeStats(deps).finally(() => {
+    if (inFlightByRepo.get(deps.repo) === promise) {
+      inFlightByRepo.delete(deps.repo);
+    }
+  });
+  inFlightByRepo.set(deps.repo, promise);
+  return promise;
 }

@@ -342,6 +342,11 @@ describe('PipelineOrchestrator', () => {
       target: 'render_only',
       changeMusicTrack: true,
     });
+    expect(h.repo.listCostEventsForRun(run!.id)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ stage: 'revisao', tool: 'gemini_llm', amountUsd: 0.002 }),
+      ]),
+    );
   });
 
   it('applies scenes_only instructions, persists script.json, maps voice override to ttsVoice, and does not leak animateAi globally', async () => {

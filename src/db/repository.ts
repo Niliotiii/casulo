@@ -679,10 +679,11 @@ export class CasuloRepository {
     const safeAmount =
       Number.isFinite(input.amountUsd) && input.amountUsd >= 0 ? roundUsd(input.amountUsd) : 0;
     const createdAt = input.createdAt ?? new Date().toISOString();
+    const updatedAt = new Date().toISOString();
     const isEstimated = input.isEstimatedBackfill ? 1 : 0;
 
     const tx = this.db.transaction((): CostEventRecord => {
-      const updateResult = this.addCostStmt.run(safeAmount, createdAt, input.runId);
+      const updateResult = this.addCostStmt.run(safeAmount, updatedAt, input.runId);
       if (updateResult.changes === 0) {
         throw new Error(`Run not found: ${input.runId}`);
       }
@@ -793,15 +794,17 @@ export class CasuloRepository {
     if (items.length === 0) {
       return 0;
     }
+    const toSafeNonNegativeInt = (v: number): number =>
+      Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
     const tx = this.db.transaction((): number => {
       let count = 0;
       for (const item of items) {
         this.upsertYouTubeStatsStmt.run(
           item.youtubeVideoId,
           item.runId,
-          Math.max(0, Math.floor(item.viewCount)),
-          Math.max(0, Math.floor(item.likeCount)),
-          Math.max(0, Math.floor(item.commentCount)),
+          toSafeNonNegativeInt(item.viewCount),
+          toSafeNonNegativeInt(item.likeCount),
+          toSafeNonNegativeInt(item.commentCount),
           item.syncedAt,
         );
         count += 1;
@@ -1050,13 +1053,16 @@ export class CasuloRepository {
 
     // Aggregate by stage and by tool+model
     const totalEventsUsd = filteredEvents.reduce((sum, e) => sum + e.amountUsd, 0);
-    const stageAgg = new Map<CostStage, { costUsd: number; calls: number }>();
+    const stageAgg = new Map<CostStage, { costUsd: number; calls: number; paidCalls: number }>();
     const toolAgg = new Map<string, { tool: CostTool; model: string; costUsd: number; calls: number }>();
 
     for (const evt of filteredEvents) {
-      const s = stageAgg.get(evt.stage) ?? { costUsd: 0, calls: 0 };
+      const s = stageAgg.get(evt.stage) ?? { costUsd: 0, calls: 0, paidCalls: 0 };
       s.costUsd = roundUsd(s.costUsd + evt.amountUsd);
       s.calls += 1;
+      if (evt.amountUsd > 0) {
+        s.paidCalls += 1;
+      }
       stageAgg.set(evt.stage, s);
 
       const tKey = `${evt.tool}|${evt.model}`;
@@ -1072,15 +1078,18 @@ export class CasuloRepository {
     }
 
     const byStage: DashboardStageRow[] = [...stageAgg.entries()]
-      .map(([stage, v]) => ({
-        stage,
-        label: STAGE_LABELS[stage] ?? stage,
-        costUsd: roundUsd(v.costUsd),
-        sharePct:
-          totalEventsUsd > 0 ? Number(((v.costUsd / totalEventsUsd) * 100).toFixed(2)) : 0,
-        calls: v.calls,
-        avgCostUsd: v.calls > 0 ? roundUsd(v.costUsd / v.calls) : 0,
-      }))
+      .map(([stage, v]) => {
+        const avgDenom = v.paidCalls > 0 ? v.paidCalls : v.calls;
+        return {
+          stage,
+          label: STAGE_LABELS[stage] ?? stage,
+          costUsd: roundUsd(v.costUsd),
+          sharePct:
+            totalEventsUsd > 0 ? Number(((v.costUsd / totalEventsUsd) * 100).toFixed(2)) : 0,
+          calls: v.calls,
+          avgCostUsd: avgDenom > 0 ? roundUsd(v.costUsd / avgDenom) : 0,
+        };
+      })
       .sort((a, b) => b.costUsd - a.costUsd || b.calls - a.calls || a.stage.localeCompare(b.stage));
 
     const byTool: DashboardToolRow[] = [...toolAgg.values()]

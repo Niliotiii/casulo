@@ -1,4 +1,5 @@
 import http from 'node:http';
+import vm from 'node:vm';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createDashboardHandler } from '../../src/dashboard/handler.js';
 import { renderDashboardHtml } from '../../src/dashboard/view.js';
@@ -70,7 +71,32 @@ describe('dashboard HTTP handler & embedded HTML view', () => {
     expect(html).toContain('id="btn-sync-yt"');
     expect(html).toContain('<th class="num">Falhas</th><th class="num">Views</th>');
     expect(html).toContain("if (!res.ok) throw new Error('HTTP ' + res.status)");
+    expect(html).toContain('AbortController');
+    expect(html).toContain('↻ Sync YouTube');
+    expect(html).toContain('tabindex="0"');
+    expect(html).toContain('fmtDecimal');
     expect(renderDashboardHtml()).toBe(html);
+
+    // Verify entire inline <script> parses cleanly as valid JS
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch).not.toBeNull();
+    expect(() => new vm.Script(scriptMatch![1])).not.toThrow();
+
+    // Execute inline esc() and isSafeHttps() helpers directly to verify XSS & URL safety
+    const escMatch = html.match(/function esc\(value\)\s*\{[\s\S]*?\n    \}/);
+    const httpsMatch = html.match(/function isSafeHttps\(url\)\s*\{[\s\S]*?\n    \}/);
+    expect(escMatch).not.toBeNull();
+    expect(httpsMatch).not.toBeNull();
+    const sandbox: Record<string, unknown> = {};
+    vm.runInNewContext(`${escMatch![0]}\n${httpsMatch![0]}`, sandbox);
+    const escFn = sandbox.esc as (v: unknown) => string;
+    const isSafeHttpsFn = sandbox.isSafeHttps as (v: unknown) => boolean;
+    expect(escFn('<script>"alert(\'x\')&"</script>')).toBe(
+      '&lt;script&gt;&quot;alert(&#39;x&#39;)&amp;&quot;&lt;/script&gt;',
+    );
+    expect(isSafeHttpsFn('https://youtube.com/shorts/abc')).toBe(true);
+    expect(isSafeHttpsFn('javascript:alert(1)')).toBe(false);
+    expect(isSafeHttpsFn('http://insecure.example')).toBe(false);
 
     const postRes = await fetch(`${srv.url}/api/dashboard`, { method: 'POST' });
     expect(postRes.status).toBe(405);
@@ -282,6 +308,10 @@ describe('dashboard HTTP handler & embedded HTML view', () => {
     const apiRes = await fetch(`${baseUrl}/api/dashboard`);
     expect(apiRes.status).toBe(200);
     expect(await apiRes.json()).toMatchObject({ summary: { totalRuns: 0 } });
+
+    const apiSlashRes = await fetch(`${baseUrl}/api/dashboard/`);
+    expect(apiSlashRes.status).toBe(200);
+    expect(await apiSlashRes.json()).toMatchObject({ summary: { totalRuns: 0 } });
 
     const syncRes = await fetch(`${baseUrl}/api/dashboard/sync-youtube`, { method: 'POST' });
     expect(syncRes.status).toBe(200);

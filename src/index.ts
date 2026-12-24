@@ -85,6 +85,7 @@ export function createHttpServer(options: CreateHttpServerOptions): http.Server 
           pathname === '/dashboard' ||
           pathname === '/dashboard/' ||
           pathname === '/api/dashboard' ||
+          pathname === '/api/dashboard/' ||
           pathname === '/api/dashboard/sync-youtube')
       ) {
         await options.dashboardHandler(req, res);

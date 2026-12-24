@@ -75,17 +75,46 @@ export class YouTubePublisher {
       return [];
     }
 
+    const parseSafeCount = (raw: string | null | undefined): number => {
+      const parsed = Number(raw ?? 0);
+      return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+    };
+
     const results: YouTubeVideoStats[] = [];
     const BATCH_SIZE = 50;
 
     for (let i = 0; i < uniqueIds.length; i += BATCH_SIZE) {
       const batch = uniqueIds.slice(i, i + BATCH_SIZE);
-      const response = await withRetry(() =>
-        this.client!.videos.list({
-          part: ['statistics'],
-          id: batch,
-        }),
-      );
+      let response;
+      try {
+        response = await withRetry(() =>
+          this.client!.videos.list({
+            part: ['statistics'],
+            id: batch,
+          }),
+        );
+      } catch (err) {
+        const rec = (err && typeof err === 'object' ? err : {}) as Record<string, unknown>;
+        const status = Number(
+          rec.status ??
+            rec.statusCode ??
+            rec.code ??
+            (rec.response as Record<string, unknown> | undefined)?.status,
+        );
+        const msg = err instanceof Error ? err.message : String(err);
+        if (
+          status === 403 &&
+          /insufficient|permission|scope/i.test(msg)
+        ) {
+          throw Object.assign(
+            new Error(
+              'YouTube API 403 (insufficient permission): reautorize com youtube.readonly executando "npm run auth:youtube".',
+            ),
+            { code: 403, cause: err },
+          );
+        }
+        throw err;
+      }
 
       for (const item of response.data.items ?? []) {
         if (!item.id) {
@@ -94,9 +123,9 @@ export class YouTubePublisher {
         const stats = item.statistics;
         results.push({
           videoId: item.id,
-          viewCount: Math.max(0, Number(stats?.viewCount ?? 0) || 0),
-          likeCount: Math.max(0, Number(stats?.likeCount ?? 0) || 0),
-          commentCount: Math.max(0, Number(stats?.commentCount ?? 0) || 0),
+          viewCount: parseSafeCount(stats?.viewCount),
+          likeCount: parseSafeCount(stats?.likeCount),
+          commentCount: parseSafeCount(stats?.commentCount),
         });
       }
     }
@@ -132,10 +161,11 @@ export class YouTubePublisher {
       if (status === 'failed' || status === 'terminated') {
         return false;
       }
-      if (Date.now() >= deadline) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
         return false;
       }
-      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+      await new Promise((resolve) => setTimeout(resolve, Math.min(pollIntervalMs, remainingMs)));
     }
   }
 

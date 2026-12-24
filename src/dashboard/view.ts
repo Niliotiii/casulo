@@ -339,7 +339,7 @@ export function renderDashboardHtml(): string {
   <div class="wrap">
     <header>
       <div class="brand">
-        <h1>🦋 Efeito Borboleta • Painel Casulo</h1>
+        <h1>Efeito Borboleta • Painel Casulo</h1>
         <p id="subtitle">Carregando métricas do pipeline...</p>
       </div>
       <div class="badges">
@@ -372,7 +372,7 @@ export function renderDashboardHtml(): string {
           <option value="FAILED">Falhas</option>
           <option value="IN_PROGRESS">Em andamento</option>
         </select>
-        <button class="btn" id="btn-sync-yt" type="button">▶ Sync YouTube</button>
+        <button class="btn" id="btn-sync-yt" type="button">↻ Sync YouTube</button>
         <button class="btn" id="btn-refresh" type="button">↻ Atualizar</button>
       </div>
     </div>
@@ -481,7 +481,7 @@ export function renderDashboardHtml(): string {
     }
 
     function fmtPct(pct) {
-      if (pct === null || pct === undefined || Number.isNaN(Number(pct))) return '—';
+      if (pct === null || pct === undefined || !Number.isFinite(Number(pct))) return '—';
       return Number(pct).toFixed(1).replace('.', ',') + '%';
     }
 
@@ -490,10 +490,15 @@ export function renderDashboardHtml(): string {
       return Math.round(Number(n)).toLocaleString('pt-BR');
     }
 
+    function fmtDecimal(n) {
+      if (n === null || n === undefined || !Number.isFinite(Number(n))) return '—';
+      return Number(n).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    }
+
     function fmtDateShort(iso) {
       if (!iso) return '—';
       const d = new Date(iso);
-      if (Number.isNaN(d.getTime())) return esc(iso.slice(0, 10));
+      if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
       return d.toLocaleString('pt-BR', {
         day: '2-digit',
         month: '2-digit',
@@ -510,7 +515,7 @@ export function renderDashboardHtml(): string {
     }
 
     function isSafeHttps(url) {
-      return typeof url === 'string' && /^https:\/\//i.test(url.trim());
+      return typeof url === 'string' && url.trim().toLowerCase().startsWith('https://');
     }
 
     function renderKpis(data) {
@@ -548,7 +553,7 @@ export function renderDashboardHtml(): string {
         {
           label: 'Visualizações totais',
           value: fmtInt(s.totalViews),
-          sub: s.avgViewsPerPublished === null ? 'nenhum publicado' : fmtInt(s.avgViewsPerPublished) + ' views / publicado',
+          sub: s.avgViewsPerPublished === null ? 'nenhum publicado' : fmtDecimal(s.avgViewsPerPublished) + ' views / publicado',
           cls: 'c-purple',
         },
         {
@@ -597,7 +602,7 @@ export function renderDashboardHtml(): string {
         {
           label: 'Custo desperdiçado',
           value: fmtBrl(s.wastedCostUsd, rate),
-          sub: fmtPct(s.wastedCostPct) + ' do total (descartados + falhas)',
+          sub: fmtUsd(s.wastedCostUsd) + ' • ' + fmtPct(s.wastedCostPct) + ' do total (descartados + falhas)',
           cls: s.wastedCostUsd > 0 ? 'c-red' : '',
         },
         {
@@ -655,7 +660,7 @@ export function renderDashboardHtml(): string {
         const x = padL + idx * step + (step - barW) / 2;
         const y = padT + innerH - h;
         const shortDate = d.date.slice(8, 10) + '/' + d.date.slice(5, 7);
-        const tip = d.date + ': ' + fmtBrl(d.costUsd, rate) + ' • ' + d.generated + ' gerado(s), ' + d.published + ' publicado(s)';
+        const tip = d.date + ': ' + fmtBrl(d.costUsd, rate) + ' (' + fmtUsd(d.costUsd) + ') • ' + d.generated + ' gerado(s), ' + d.published + ' publicado(s)';
         const showDateTick = idx === 0 || idx === series.length - 1 || idx % labelStride === 0;
         return (
           '<g>' +
@@ -697,7 +702,7 @@ export function renderDashboardHtml(): string {
             '<td class="num">' + esc(r.discarded) + '</td>' +
             '<td class="num ' + (r.failed > 0 ? 'c-red' : '') + '">' + esc(r.failed) + '</td>' +
             '<td class="num c-purple">' + esc(fmtInt(r.views || 0)) + '</td>' +
-            '<td class="num">' + esc(fmtBrl(r.costUsd, rate)) + '</td>' +
+            '<td class="num"><strong>' + esc(fmtBrl(r.costUsd, rate)) + '</strong><div style="font-size:0.72rem;color:var(--muted);">' + esc(fmtUsd(r.costUsd)) + '</div></td>' +
           '</tr>'
         ).join('') +
         '</tbody></table>';
@@ -758,7 +763,7 @@ export function renderDashboardHtml(): string {
           ? '<strong>' + esc(fmtInt(v.viewCount)) + '</strong><div style="font-size:0.72rem;color:var(--muted);">♥ ' + esc(fmtInt(v.likeCount || 0)) + ' • 💬 ' + esc(fmtInt(v.commentCount || 0)) + '</div>'
           : '<span style="color:var(--muted);">—</span>';
         html.push(
-          '<tr class="video-row" data-id="' + esc(v.id) + '">' +
+          '<tr class="video-row" data-id="' + esc(v.id) + '" tabindex="0" role="button" aria-expanded="' + (isOpen ? 'true' : 'false') + '">' +
             '<td style="white-space:nowrap;">' + esc(arrow) + ' ' + esc(fmtDateShort(v.createdAt)) + '</td>' +
             '<td>' + esc(CATEGORY_LABELS[v.category] || v.category) + '</td>' +
             '<td><strong>' + esc(v.topic || '(sem tema)') + '</strong>' + ytHtml + '<div style="font-size:0.75rem;color:var(--muted);font-family:var(--mono);">#' + esc(v.id) + ' • v' + esc(v.version) + '</div></td>' +
@@ -804,7 +809,7 @@ export function renderDashboardHtml(): string {
         'USD/BRL: R$ ' + Number(data.pricing.usdToBrl).toFixed(4).replace('.', ',') + ' (' + data.pricing.fxSource + ')';
 
       document.getElementById('badge-fal').textContent =
-        'Vídeo IA: ' + data.pricing.activeFalModel + ' (~' + fmtBrl(data.pricing.activeFalClip5sUsd, data.pricing.usdToBrl) + '/5s)';
+        'Vídeo IA: ' + data.pricing.activeFalModel + ' (~' + fmtBrl(data.pricing.activeFalClip5sUsd, data.pricing.usdToBrl) + ' / ' + fmtUsd(data.pricing.activeFalClip5sUsd) + ' p/ 5s)';
 
       document.getElementById('subtitle').textContent =
         'Horários: ' + data.scheduler.cronSchedules.join(', ') + ' (' + data.scheduler.timezone + ') • Preços atualizados em ' + fmtDateShort(data.pricing.updatedAt);
@@ -817,16 +822,37 @@ export function renderDashboardHtml(): string {
       renderVideosTable(data);
     }
 
+    let activeLoadController = null;
+    let loadSeq = 0;
+
     async function loadDashboard() {
+      if (activeLoadController) {
+        activeLoadController.abort();
+      }
+      const controller = new AbortController();
+      activeLoadController = controller;
+      const mySeq = ++loadSeq;
+
       const params = new URLSearchParams();
       params.set('days', state.days);
       if (state.category) params.set('category', state.category);
       if (state.status) params.set('status', state.status);
 
-      const res = await fetch('/api/dashboard?' + params.toString(), { cache: 'no-store' });
+      const res = await fetch('/api/dashboard?' + params.toString(), {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
       if (!res.ok) throw new Error('HTTP ' + res.status);
-      state.data = await res.json();
+      const payload = await res.json();
+      if (mySeq !== loadSeq) return;
+      state.data = payload;
       renderAll();
+    }
+
+    function reportLoadError(err) {
+      if (err && err.name === 'AbortError') return;
+      document.getElementById('subtitle').textContent =
+        'Erro ao carregar dados: ' + (err && err.message ? err.message : String(err));
     }
 
     document.getElementById('period-tabs').addEventListener('click', (e) => {
@@ -834,21 +860,21 @@ export function renderDashboardHtml(): string {
       if (!btn) return;
       state.days = btn.dataset.days;
       document.querySelectorAll('#period-tabs button').forEach(b => b.classList.toggle('active', b === btn));
-      loadDashboard().catch(console.error);
+      loadDashboard().catch(reportLoadError);
     });
 
     document.getElementById('filter-category').addEventListener('change', (e) => {
       state.category = e.target.value;
-      loadDashboard().catch(console.error);
+      loadDashboard().catch(reportLoadError);
     });
 
     document.getElementById('filter-status').addEventListener('change', (e) => {
       state.status = e.target.value;
-      loadDashboard().catch(console.error);
+      loadDashboard().catch(reportLoadError);
     });
 
     document.getElementById('btn-refresh').addEventListener('click', () => {
-      loadDashboard().catch(console.error);
+      loadDashboard().catch(reportLoadError);
     });
 
     document.getElementById('btn-sync-yt').addEventListener('click', async () => {
@@ -865,7 +891,7 @@ export function renderDashboardHtml(): string {
         bannerEl.innerHTML = '<strong>YouTube Views:</strong> Erro ao sincronizar (' + esc(err && err.message ? err.message : String(err)) + ').';
       } finally {
         btn.disabled = false;
-        btn.textContent = '▶ Sync YouTube';
+        btn.textContent = '↻ Sync YouTube';
       }
     });
 
@@ -874,18 +900,28 @@ export function renderDashboardHtml(): string {
       renderVideosTable(state.data || { videos: [], pricing: { usdToBrl: 5.65 } });
     });
 
-    document.getElementById('videos-tbody').addEventListener('click', (e) => {
-      const row = e.target.closest('tr.video-row');
-      if (!row) return;
+    function toggleVideoRow(row) {
       const id = row.dataset.id;
       if (state.expanded.has(id)) state.expanded.delete(id);
       else state.expanded.add(id);
       renderVideosTable(state.data);
+    }
+
+    document.getElementById('videos-tbody').addEventListener('click', (e) => {
+      const row = e.target.closest('tr.video-row');
+      if (!row) return;
+      toggleVideoRow(row);
     });
 
-    loadDashboard().catch((err) => {
-      document.getElementById('subtitle').textContent = 'Erro ao carregar dados: ' + err.message;
+    document.getElementById('videos-tbody').addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const row = e.target.closest('tr.video-row');
+      if (!row) return;
+      e.preventDefault();
+      toggleVideoRow(row);
     });
+
+    loadDashboard().catch(reportLoadError);
   </script>
 </body>
 </html>`;

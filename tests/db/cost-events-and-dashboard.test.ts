@@ -380,4 +380,42 @@ describe('cost_events, dashboard analytics, and historical backfill', () => {
     expect(metricsBrt.dailySeries).toHaveLength(1);
     expect(metricsBrt.dailySeries[0].date).toBe('2026-12-24');
   });
+
+  it('keeps narracao avgCostUsd accurate when $0 groq_whisper events exist and keeps runs.updated_at current on backdated events', () => {
+    const db = openDatabase(':memory:');
+    cleanups.push(() => db.close());
+    const repo = new CasuloRepository(db);
+
+    repo.createRun({
+      id: 'run_narr_avg',
+      slotKey: 's1',
+      status: 'PUBLISHED',
+      category: 'ciencia',
+      createdAt: '2026-12-24T10:00:00.000Z',
+    });
+    repo.recordCostEvent({
+      runId: 'run_narr_avg',
+      stage: 'narracao',
+      tool: 'gemini_tts',
+      model: 'gemini-2.5-flash-preview-tts',
+      amountUsd: 0.01,
+      createdAt: '2020-01-01T00:00:00.000Z',
+    });
+    repo.recordCostEvent({
+      runId: 'run_narr_avg',
+      stage: 'narracao',
+      tool: 'groq_whisper',
+      model: 'whisper-large-v3-turbo',
+      amountUsd: 0,
+      createdAt: '2020-01-01T00:00:01.000Z',
+    });
+
+    const run = repo.getRun('run_narr_avg')!;
+    expect(Date.parse(run.updatedAt)).toBeGreaterThan(Date.parse('2025-01-01T00:00:00.000Z'));
+
+    const metrics = repo.getDashboardMetrics({ days: 'all' });
+    const narrStage = metrics.byStage.find((s) => s.stage === 'narracao')!;
+    expect(narrStage.calls).toBe(2);
+    expect(narrStage.avgCostUsd).toBeCloseTo(0.01, 6);
+  });
 });

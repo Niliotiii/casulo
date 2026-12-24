@@ -58,7 +58,7 @@ export async function backfillHistoricalCostEvents(
 
   for (const run of runs) {
     const targetTotal = roundUsd(Number(run.estimatedCostUsd ?? 0));
-    if (targetTotal <= 0) {
+    if (!(targetTotal > 0)) {
       continue;
     }
     if (repo.listCostEventsForRun(run.id).length > 0) {

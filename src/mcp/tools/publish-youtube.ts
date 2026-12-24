@@ -263,6 +263,7 @@ export async function publishYoutubeShort(
           thumbnailWarning =
             thumbnailWarning ??
             'Não foi possível extrair o frame nem localizar scene-1.png (< 2 MB) para miniatura.';
+          console.warn(`[publish] Thumbnail warning for ${uploadResult.videoId}: ${thumbnailWarning}`);
         } else {
           const processed =
             typeof deps.youtube.waitForVideoProcessed === 'function'
@@ -272,7 +273,10 @@ export async function publishYoutubeShort(
           if (!processed) {
             thumbnailApplied = false;
             thumbnailWarning =
-              'O vídeo ainda estava em processamento no YouTube após o tempo limite; miniatura não aplicada.';
+              'O processamento do vídeo no YouTube falhou ou excedeu o tempo limite; miniatura não aplicada.';
+            console.warn(
+              `[publish] Thumbnail warning for ${uploadResult.videoId}: ${thumbnailWarning}`,
+            );
           } else {
             await deps.youtube.setThumbnail(uploadResult.videoId, thumbnailPath);
             thumbnailApplied = true;

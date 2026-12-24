@@ -120,7 +120,7 @@ export function createDashboardHandler(
       return;
     }
 
-    if (pathname === '/api/dashboard') {
+    if (pathname === '/api/dashboard' || pathname === '/api/dashboard/') {
       const filter = parseDashboardFilter(url.searchParams);
       const metrics = deps.repo.getDashboardMetrics({
         ...filter,

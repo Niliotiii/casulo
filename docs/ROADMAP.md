@@ -4,9 +4,27 @@ Este documento registra otimizações e evoluções planejadas para ativação f
 
 ---
 
-## 1. Trocar geração de imagens para `FLUX 2 Klein 9B` (fal.ai)
+## 1. Migrar geração visual para Modal.com — Cenário 2 *(recomendado)*
 
-- **Gatilho de ativação:** quando acabarem os créditos gratuitos/atuais no Google (Gemini API).
+- **Gatilho de ativação:** quando acabarem os créditos atuais do **Google (Gemini API)** e do **`fal.ai`**.
+- **O que migra para o Modal (100% modelos comerciais Apache 2.0 / MIT, sem gate):**
+  - **Estágio 1 (`GPU A10 / L4`):** 6 imagens `768×1344` com `black-forest-labs/FLUX.2-klein-4B` (Apache 2.0) + 6 recortes RGBA com `ZhengPeng7/BiRefNet` (MIT).
+  - **Estágio 2 (`GPU L40S`):** 1 gancho IA `704×1248` (`81 frames @ 24fps = 3,38s`, 30 steps) com `Wan-AI/Wan2.2-TI2V-5B-Diffusers` (Apache 2.0).
+- **Resultados reais medidos em benchmark (2026-12-24, cache aquecido no Volume):**
+  - **Estágio 1 completo (6 imagens + 6 recortes):** **32,8s** na `NVIDIA A10` → **`~$0.011–0.016`** (**R$ 0,06–0,09/vídeo** bruto).
+  - **Estágio 2 (1 gancho IA):** **179,9s** na `NVIDIA L40S` → **`~$0.122–0.132`** (**R$ 0,69–0,74/vídeo** bruto).
+  - **Consumo mensal no Modal (60 Shorts/mês + ~25 GB Volume):** **`~$10,40/mês` bruto** (~R$ 59/mês) — **R$ 0/mês** dentro dos **US$ 30/mês gratuitos** do plano Modal Starter (~35% da cota).
+- **Impacto financeiro total no Casulo (60 Shorts/mês, incluindo Gemini texto/TTS + Groq = ~R$ 10/mês):**
+  - **Hoje (Gemini img + fal.ai vídeo/recorte):** ~R$ 140/mês (`R$ 2,33/vídeo`).
+  - **Com Modal Starter (crédito grátis):** **~R$ 10/mês** (**`R$ 0,16/vídeo`**, **-93%**).
+  - **Sem crédito grátis (custo bruto):** **~R$ 69/mês** (**`R$ 1,15/vídeo`**, **-51%**).
+- **Guia completo de implantação e resultados detalhados:** [`docs/modal-scenario2-migration.md`](./modal-scenario2-migration.md) e script base em [`docs/experiments/modal-scenario2-test.py`](./experiments/modal-scenario2-test.py).
+
+---
+
+## 2. Alternativa rápida (sem Modal): trocar apenas imagens para `FLUX 2 Klein 9B` na `fal.ai`
+
+- **Gatilho de ativação:** se acabarem os créditos do Google antes dos créditos da `fal.ai` e quiser uma troca rápida sem configurar endpoints no Modal.
 - **Situação atual:** `gemini-2.5-flash-image` (`$0.039`/imagem → `$0.234` / R$ 1,32 por vídeo de 6 cenas).
 - **Alternativa validada em benchmark real (`768×1344`, estilo cartoon 2D hand-drawn):**
   - **Opção principal:** `fal-ai/flux-2/klein/9b` (`$0.006`/MP → `~$0.036` / R$ 0,20 por vídeo de 6 cenas, **-85%**, geração em ~3s, melhor fidelidade ao prompt nos testes comparativos).
@@ -23,7 +41,7 @@ Este documento registra otimizações e evoluções planejadas para ativação f
 
 ---
 
-## 2. Outras evoluções opcionais (baixa prioridade)
+## 3. Outras evoluções opcionais (baixa prioridade)
 
 - **YouTube Analytics API (`yt-analytics.readonly`):** retenção média, tempo médio assistido e taxa de *swipe-away* no dashboard (hoje usa apenas YouTube Data API v3: views, likes e comentários).
 - **Biblioteca local de B-roll recorrente:** reutilizar no máximo 1 cena conceitual de transição já gerada pelo canal em cenas secundárias.

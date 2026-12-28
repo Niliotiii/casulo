@@ -16,6 +16,7 @@ import {
   type DashboardVideoRow,
   type PublishedRecord,
   type PublishedVideoViewsRow,
+  type QueuedTopicRecord,
   type RecordCostEventInput,
   type RevisionPlan,
   type RunOverrides,
@@ -102,6 +103,22 @@ function formatDateKey(iso: string, timezone?: string): string {
   } catch {
     return iso.slice(0, 10);
   }
+}
+
+interface QueuedTopicRow {
+  id: number;
+  category: Category | null;
+  topic: string;
+  created_at: string;
+}
+
+function mapQueuedTopicRow(row: QueuedTopicRow): QueuedTopicRecord {
+  return {
+    id: row.id,
+    category: row.category,
+    topic: row.topic,
+    createdAt: row.created_at,
+  };
 }
 
 export interface CreateRunInput {
@@ -209,6 +226,12 @@ export class CasuloRepository {
   private readonly listAllRunsStmt: Database.Statement;
   private readonly listPublishedStmt: Database.Statement;
   private readonly upsertYouTubeStatsStmt: Database.Statement;
+  private readonly insertQueuedTopicStmt: Database.Statement;
+  private readonly listQueuedTopicsStmt: Database.Statement;
+  private readonly countQueuedTopicsStmt: Database.Statement;
+  private readonly peekNextQueuedTopicStmt: Database.Statement;
+  private readonly deleteQueuedTopicStmt: Database.Statement;
+  private readonly clearQueuedTopicsStmt: Database.Statement;
 
   constructor(private readonly db: Database.Database) {
     this.insertRunStmt = db.prepare(`
@@ -358,6 +381,30 @@ export class CasuloRepository {
         comment_count = excluded.comment_count,
         synced_at = excluded.synced_at
     `);
+
+    this.insertQueuedTopicStmt = db.prepare(`
+      INSERT INTO queued_topics (category, topic, created_at)
+      VALUES (?, ?, ?)
+    `);
+
+    this.listQueuedTopicsStmt = db.prepare(`
+      SELECT id, category, topic, created_at
+      FROM queued_topics
+      ORDER BY id ASC
+    `);
+
+    this.countQueuedTopicsStmt = db.prepare('SELECT COUNT(*) AS count FROM queued_topics');
+
+    this.peekNextQueuedTopicStmt = db.prepare(`
+      SELECT id, category, topic, created_at
+      FROM queued_topics
+      ORDER BY id ASC
+      LIMIT 1
+    `);
+
+    this.deleteQueuedTopicStmt = db.prepare('DELETE FROM queued_topics WHERE id = ?');
+
+    this.clearQueuedTopicsStmt = db.prepare('DELETE FROM queued_topics');
   }
 
   createRun(input: CreateRunInput): RunRecord {
@@ -1212,5 +1259,58 @@ export class CasuloRepository {
       dailySeries: [...dailyMap.values()].sort((a, b) => a.date.localeCompare(b.date)),
       videos,
     };
+  }
+
+  enqueueTopic(input: { topic: string; category?: Category | null }): QueuedTopicRecord {
+    const cleaned = input.topic.trim();
+    if (!cleaned) {
+      throw new Error('Topic cannot be empty');
+    }
+    const now = new Date().toISOString();
+    const category = input.category ?? null;
+    const info = this.insertQueuedTopicStmt.run(category, cleaned, now);
+    return {
+      id: Number(info.lastInsertRowid),
+      category,
+      topic: cleaned,
+      createdAt: now,
+    };
+  }
+
+  listQueuedTopics(): QueuedTopicRecord[] {
+    const rows = this.listQueuedTopicsStmt.all() as QueuedTopicRow[];
+    return rows.map(mapQueuedTopicRow);
+  }
+
+  countQueuedTopics(): number {
+    const row = this.countQueuedTopicsStmt.get() as { count: number };
+    return row.count;
+  }
+
+  peekNextQueuedTopic(): QueuedTopicRecord | null {
+    const row = this.peekNextQueuedTopicStmt.get() as QueuedTopicRow | undefined;
+    return row ? mapQueuedTopicRow(row) : null;
+  }
+
+  popNextQueuedTopic(): QueuedTopicRecord | null {
+    const popTx = this.db.transaction((): QueuedTopicRecord | null => {
+      const row = this.peekNextQueuedTopicStmt.get() as QueuedTopicRow | undefined;
+      if (!row) {
+        return null;
+      }
+      this.deleteQueuedTopicStmt.run(row.id);
+      return mapQueuedTopicRow(row);
+    });
+    return popTx();
+  }
+
+  removeQueuedTopic(id: number): boolean {
+    const info = this.deleteQueuedTopicStmt.run(id);
+    return info.changes > 0;
+  }
+
+  clearQueuedTopics(): number {
+    const info = this.clearQueuedTopicsStmt.run();
+    return info.changes;
   }
 }

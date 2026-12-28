@@ -68,6 +68,13 @@ CREATE TABLE IF NOT EXISTS youtube_video_stats (
   synced_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS queued_topics (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  category TEXT,
+  topic TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status);
 CREATE INDEX IF NOT EXISTS idx_runs_telegram_message_id ON runs(telegram_message_id);
 CREATE INDEX IF NOT EXISTS idx_runs_telegram_video_message_id ON runs(telegram_video_message_id);

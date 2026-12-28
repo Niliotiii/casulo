@@ -1047,4 +1047,48 @@ describe('PipelineOrchestrator', () => {
     // Clicking stale Stage 1 animate button again after scene-1.mp4 exists must be rejected without billing fal.ai
     await expect(h.orchestrator.animateHookAndResubmit(runV1.id)).rejects.toThrow(/já está animado/i);
   });
+
+  it('consumes queued topics FIFO in startScheduledRun, falls back to random when empty, and preserves queue when backlog cap is reached', async () => {
+    const h = createHarness({ envOverrides: { MAX_PENDING_APPROVALS: '3' } });
+    cleanups.push({ db: h.db, tmpDir: h.tmpDir });
+
+    h.repo.enqueueTopic({
+      category: 'historia',
+      topic: 'Como foram construídas as pirâmides do Egito?',
+    });
+    h.repo.enqueueTopic({
+      topic: 'Como os cabos submarinos levam internet?',
+    });
+
+    // 1st scheduled run consumes item #1 with category + customTopic
+    await h.orchestrator.startScheduledRun('2026-12-28#1');
+    const firstPick = h.calls.find((c) => c.name === 'pick_topic');
+    expect(firstPick?.args).toEqual({
+      category: 'historia',
+      customTopic: 'Como foram construídas as pirâmides do Egito?',
+    });
+    expect(h.repo.countQueuedTopics()).toBe(1);
+
+    // 2nd scheduled run consumes item #2 with customTopic (auto category)
+    h.calls.length = 0;
+    await h.orchestrator.startScheduledRun('2026-12-28#2');
+    const secondPick = h.calls.find((c) => c.name === 'pick_topic');
+    expect(secondPick?.args).toEqual({
+      customTopic: 'Como os cabos submarinos levam internet?',
+    });
+    expect(h.repo.countQueuedTopics()).toBe(0);
+
+    // 3rd scheduled run has empty queue -> falls back to automatic/random pick_topic
+    h.calls.length = 0;
+    await h.orchestrator.startScheduledRun('2026-12-28#3');
+    const thirdPick = h.calls.find((c) => c.name === 'pick_topic');
+    expect(thirdPick?.args).toEqual({});
+
+    // Now pending approvals reached MAX_PENDING_APPROVALS (3): enqueueing a topic must NOT be popped while paused
+    h.repo.enqueueTopic({ topic: 'Tema preservado durante backlog cheio' });
+    const blocked = await h.orchestrator.startScheduledRun('2026-12-28#4');
+    expect(blocked).toBeNull();
+    expect(h.repo.countQueuedTopics()).toBe(1);
+    expect(h.repo.peekNextQueuedTopic()?.topic).toBe('Tema preservado durante backlog cheio');
+  });
 });

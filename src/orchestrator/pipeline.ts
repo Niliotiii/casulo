@@ -157,6 +157,15 @@ export class PipelineOrchestrator {
     }
 
     this.syncBacklogAlertFlag(pendingCount);
+    const queued = this.deps.repo.popNextQueuedTopic();
+    if (queued) {
+      return this.executeNewRun({
+        slotKey,
+        replacementCount: 0,
+        category: category ?? queued.category ?? undefined,
+        customTopic: queued.topic,
+      });
+    }
     return this.executeNewRun({ slotKey, replacementCount: 0, category });
   }
 
@@ -440,9 +449,10 @@ export class PipelineOrchestrator {
     try {
       let pickedAngle: string | undefined;
       if (!run.topic || !run.hookFormula) {
-        const picked = await this.deps.mcp.callTool<PickTopicOutput>('pick_topic', {
-          category: run.category,
-        });
+        const pickArgs: Record<string, unknown> = run.topic
+          ? { customTopic: run.topic }
+          : { category: run.category };
+        const picked = await this.deps.mcp.callTool<PickTopicOutput>('pick_topic', pickArgs);
         pickedAngle = picked.angle;
         run = this.deps.repo.updateRun(runId, {
           category: picked.category,
@@ -826,6 +836,7 @@ export class PipelineOrchestrator {
       replacementCount: params.replacementCount,
       status: 'PENDING',
       category: params.category ?? 'ciencia',
+      topic: params.customTopic ?? null,
       version: 1,
     });
     const overrides = run.overridesJson ?? {};

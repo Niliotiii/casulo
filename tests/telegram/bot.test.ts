@@ -728,6 +728,7 @@ describe('Telegram bot, webhook security, and HTTP entrypoint', () => {
       const helpText = String(h.apiCalls[h.apiCalls.length - 1].payload.text);
       expect(helpText).toContain('/comandos');
       expect(helpText).toContain('/gerar');
+      expect(helpText).toContain('/fila');
       expect(helpText).toContain('/status');
       expect(helpText).toContain('/views');
       expect(helpText).toContain('/custos');
@@ -890,5 +891,64 @@ describe('Telegram bot, webhook security, and HTTP entrypoint', () => {
     ).inline_keyboard.flat();
     expect(stage2Buttons.some((b) => b.callback_data === 'animate_hook:run_2stage')).toBe(false);
     expect(stage2Buttons.some((b) => b.callback_data === 'approve:run_2stage')).toBe(true);
+  });
+
+  it('manages scheduled topic queue via /fila (enqueue, list, remove, clear) and displays it in /status', async () => {
+    const h = await setupHarness();
+    cleanups.push(async () => {
+      h.db.close();
+      await fs.rm(h.tmpDir, { recursive: true, force: true });
+    });
+
+    // Empty /fila
+    await h.controller.bot.handleUpdate(textUpdate(90, OWNER_CHAT_ID, '/fila'));
+    expect(String(h.apiCalls.at(-1)?.payload.text)).toContain('fila de temas está vazia');
+
+    // Category-only /fila should warn
+    await h.controller.bot.handleUpdate(textUpdate(91, OWNER_CHAT_ID, '/fila historia'));
+    expect(String(h.apiCalls.at(-1)?.payload.text)).toContain('Informe também o tema');
+    expect(h.repo.countQueuedTopics()).toBe(0);
+
+    // Enqueue without explicit category
+    await h.controller.bot.handleUpdate(
+      textUpdate(92, OWNER_CHAT_ID, '/fila Como foram construídas as pirâmides do Egito?'),
+    );
+    const added1 = String(h.apiCalls.at(-1)?.payload.text);
+    expect(added1).toContain('posição 1');
+    expect(added1).toContain('Categoria: automática');
+
+    // Enqueue with explicit category
+    await h.controller.bot.handleUpdate(
+      textUpdate(93, OWNER_CHAT_ID, '/fila historia: Como os romanos faziam concreto?'),
+    );
+    const added2 = String(h.apiCalls.at(-1)?.payload.text);
+    expect(added2).toContain('posição 2');
+    expect(added2).toContain('Categoria: historia');
+
+    // List queue
+    await h.controller.bot.handleUpdate(textUpdate(94, OWNER_CHAT_ID, '/fila'));
+    const listText = String(h.apiCalls.at(-1)?.payload.text);
+    expect(listText).toContain('Fila de temas agendados (2)');
+    expect(listText).toContain('pirâmides do Egito');
+    expect(listText).toContain('[historia] Como os romanos faziam concreto?');
+
+    // /status includes queue count and next topic
+    await h.controller.bot.handleUpdate(textUpdate(95, OWNER_CHAT_ID, '/status'));
+    const statusText = String(h.apiCalls.at(-1)?.payload.text);
+    expect(statusText).toContain('Fila de temas agendados: 2');
+    expect(statusText).toContain('pirâmides do Egito');
+
+    // Remove first item by id
+    const [first] = h.repo.listQueuedTopics();
+    await h.controller.bot.handleUpdate(
+      textUpdate(96, OWNER_CHAT_ID, `/fila remover ${first!.id}`),
+    );
+    expect(String(h.apiCalls.at(-1)?.payload.text)).toContain(`Tema #${first!.id} removido`);
+    expect(h.repo.countQueuedTopics()).toBe(1);
+
+    // Clear queue
+    await h.controller.bot.handleUpdate(textUpdate(97, OWNER_CHAT_ID, '/fila limpar'));
+    expect(String(h.apiCalls.at(-1)?.payload.text)).toContain('Fila limpa (1 tema removido)');
+    expect(h.repo.countQueuedTopics()).toBe(0);
   });
 });

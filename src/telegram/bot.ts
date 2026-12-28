@@ -221,7 +221,8 @@ function buildApprovalSummaryHtml(params: {
 
 export const TELEGRAM_BOT_COMMANDS = [
   { command: 'comandos', description: 'Lista todos os comandos disponíveis' },
-  { command: 'gerar', description: 'Gera Short (opcional: categoria e/ou tema)' },
+  { command: 'gerar', description: 'Gera Short agora (opcional: categoria e/ou tema)' },
+  { command: 'fila', description: 'Enfileira tema para o próximo agendamento' },
   { command: 'status', description: 'Fila pendente, publicados, falhas e agendador' },
   { command: 'views', description: 'Ranking de views dos vídeos (maior para menor)' },
   { command: 'custos', description: 'Resumo de custos em US$ e R$ e câmbio' },
@@ -235,8 +236,9 @@ function getHelpText(): string {
   return [
     '📋 Comandos disponíveis:',
     '• /comandos (ou /ajuda, /help) — lista todos os comandos disponíveis',
-    '• /gerar [categoria] [tema/contexto] — gera Short manual (ex.: /gerar ciencia, /gerar Como foram construídas as pirâmides do Egito?, /gerar historia: E se Roma não caísse?)',
-    '• /status — mostra fila pendente, falhas, publicados e estado do agendador',
+    '• /gerar [categoria] [tema/contexto] — gera Short agora (ex.: /gerar ciencia, /gerar Como foram construídas as pirâmides do Egito?, /gerar historia: E se Roma não caísse?)',
+    '• /fila [categoria] <tema/contexto> — coloca um tema na fila para o próximo agendamento (use /fila para ver, /fila remover <id> ou /fila limpar)',
+    '• /status — mostra fila de temas, pendentes, falhas, publicados e agendador',
     '• /views (ou /ranking) — ranking de views dos vídeos publicados (maior → menor)',
     '• /custos — resumo de gastos em US$ e R$, câmbio atual e tabela fal.ai',
     '• /config — exibe modelos padrão, 2.5D, 2 estágios, horários cron e limites',
@@ -307,16 +309,95 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
     }
   });
 
+  bot.command(['fila', 'agendar', 'enfileirar'], async (ctx) => {
+    const rawArg = typeof ctx.match === 'string' ? ctx.match.trim() : '';
+
+    if (!rawArg || /^(?:listar|list|ver)$/i.test(rawArg)) {
+      const items = repo.listQueuedTopics();
+      if (items.length === 0) {
+        await ctx.reply(
+          '📭 A fila de temas está vazia.\nO próximo agendamento usará o sorteio automático.\n\nPara adicionar: /fila Como foram construídas as pirâmides do Egito? (ou /fila historia: <tema>)',
+        );
+        return;
+      }
+
+      const lines = [
+        `📌 Fila de temas agendados (${items.length}):`,
+        ...items.map((item, idx) => {
+          const catTag = item.category ? ` [${item.category}]` : '';
+          return `${idx + 1}. (#${item.id})${catTag} ${truncateText(item.topic, 140)}`;
+        }),
+        '',
+        'O item 1 será usado no próximo agendamento. Use /fila remover <id> ou /fila limpar.',
+      ];
+      await ctx.reply(truncateText(lines.join('\n'), TELEGRAM_MESSAGE_LIMIT));
+      return;
+    }
+
+    if (/^(?:limpar|clear)$/i.test(rawArg)) {
+      const removed = repo.clearQueuedTopics();
+      await ctx.reply(
+        removed > 0
+          ? `🧹 Fila limpa (${removed} tema${removed > 1 ? 's' : ''} removido${removed > 1 ? 's' : ''}). Os próximos agendamentos voltarão ao modo automático.`
+          : '📭 A fila já estava vazia.',
+      );
+      return;
+    }
+
+    const removeMatch = /^(?:remover|del|apagar|rm)\s+#?(\d+)$/i.exec(rawArg);
+    if (removeMatch && removeMatch[1]) {
+      const id = Number.parseInt(removeMatch[1], 10);
+      const removed = repo.removeQueuedTopic(id);
+      await ctx.reply(
+        removed
+          ? `🗑️ Tema #${id} removido da fila.`
+          : `⚠️ Nenhum tema #${id} encontrado na fila. Use /fila para listar.`,
+      );
+      return;
+    }
+
+    const { category, customTopic } = parseGerarArgs(rawArg);
+    if (!customTopic) {
+      await ctx.reply(
+        `⚠️ Informe também o tema após a categoria.\nExemplo: /fila ${category ?? 'historia'}: Como foram construídas as pirâmides do Egito?`,
+      );
+      return;
+    }
+
+    if (customTopic.length > 400) {
+      await ctx.reply(
+        `⚠️ O tema é longo demais (${customTopic.length} caracteres; máximo 400). Resuma um pouco e tente novamente.`,
+      );
+      return;
+    }
+
+    const queued = repo.enqueueTopic({ topic: customTopic, category: category ?? null });
+    const position = repo.countQueuedTopics();
+    const lines = [
+      `📌 Tema adicionado à fila (#${queued.id} — posição ${position}):`,
+      `• Categoria: ${queued.category ?? 'automática'}`,
+      `• Tema: "${truncateText(queued.topic, 200)}"`,
+      '',
+      position === 1
+        ? 'Ele será usado automaticamente no próximo agendamento.'
+        : `Ele será usado no agendamento após os ${position - 1} tema${position - 1 > 1 ? 's' : ''} à frente. Use /fila para ver a ordem.`,
+    ];
+    await ctx.reply(lines.join('\n'));
+  });
+
   bot.command('status', async (ctx) => {
     const pending = repo.countByStatus('AWAITING_APPROVAL');
     const failed = repo.countByStatus('FAILED');
     const published = repo.countByStatus('PUBLISHED');
     const uploadedPrivate = repo.countByStatus('UPLOADED_PRIVATE');
     const paused = scheduler.isPaused();
+    const queuedCount = repo.countQueuedTopics();
+    const nextQueued = queuedCount > 0 ? repo.peekNextQueuedTopic() : null;
 
     const lines = [
       '📊 Status do Casulo',
       `Agendador: ${paused ? '⏸️ Pausado' : '▶️ Ativo'}`,
+      `Fila de temas agendados: ${queuedCount}${nextQueued ? ` (próximo: "${truncateText(nextQueued.topic, 70)}")` : ' (modo automático)'}`,
       `Pendentes de aprovação: ${pending}`,
       `Publicados: ${published}`,
       ...(uploadedPrivate > 0 ? [`Enviados como privados (UPLOADED_PRIVATE): ${uploadedPrivate}`] : []),

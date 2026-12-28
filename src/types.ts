@@ -140,6 +140,13 @@ export interface PublishedRecord {
   publishedAt: string;
 }
 
+export interface QueuedTopicRecord {
+  id: number;
+  category: Category | null;
+  topic: string;
+  createdAt: string;
+}
+
 export interface PublishedVideoViewsRow {
   runId: string;
   youtubeVideoId: string;

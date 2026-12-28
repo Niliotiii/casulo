@@ -250,4 +250,41 @@ describe('CasuloRepository & ArtifactStore', () => {
     await expect(store.writeJson('ok_run', '../../escape.json', { bad: true })).rejects.toThrow();
     await expect(store.readJson('ok_run', '../../escape.json')).rejects.toThrow();
   });
+
+  it('enqueues, lists, peeks, pops FIFO, removes, and clears queued topics', () => {
+    const db = openDatabase(':memory:');
+    const repo = new CasuloRepository(db);
+
+    expect(repo.countQueuedTopics()).toBe(0);
+    expect(repo.peekNextQueuedTopic()).toBeNull();
+    expect(repo.popNextQueuedTopic()).toBeNull();
+    expect(() => repo.enqueueTopic({ topic: '   ' })).toThrow(/empty/i);
+
+    const first = repo.enqueueTopic({ topic: 'Como foram construídas as pirâmides do Egito?' });
+    const second = repo.enqueueTopic({
+      category: 'tecnologia',
+      topic: 'Como funcionam os cabos submarinos de internet?',
+    });
+    const third = repo.enqueueTopic({
+      category: 'financas',
+      topic: 'Como o Banco Central cria dinheiro?',
+    });
+
+    expect(repo.countQueuedTopics()).toBe(3);
+    expect(repo.listQueuedTopics().map((t) => t.id)).toEqual([first.id, second.id, third.id]);
+    expect(repo.peekNextQueuedTopic()?.topic).toBe('Como foram construídas as pirâmides do Egito?');
+
+    expect(repo.removeQueuedTopic(second.id)).toBe(true);
+    expect(repo.removeQueuedTopic(9999)).toBe(false);
+    expect(repo.countQueuedTopics()).toBe(2);
+
+    const popped1 = repo.popNextQueuedTopic();
+    expect(popped1?.id).toBe(first.id);
+    expect(popped1?.category).toBeNull();
+    expect(repo.countQueuedTopics()).toBe(1);
+
+    expect(repo.clearQueuedTopics()).toBe(1);
+    expect(repo.countQueuedTopics()).toBe(0);
+    expect(repo.popNextQueuedTopic()).toBeNull();
+  });
 });

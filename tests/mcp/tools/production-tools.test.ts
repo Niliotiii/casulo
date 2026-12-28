@@ -615,8 +615,11 @@ describe('MCP production tools (narration, scene visual, render)', () => {
         },
       );
       const minimalPrompt = gemini.generateImage1k.mock.calls[1]?.[0]?.prompt as string;
+      expect(minimalPrompt).toContain('VISUAL CONTINUITY ANCHOR');
       expect(minimalPrompt).toContain('storybook diorama');
       expect(minimalPrompt).toContain('narrator character');
+      // Scene 2 automatically receives scene-1.png as visual continuity reference!
+      expect(gemini.generateImage1k.mock.calls[1]?.[0]?.referenceImages).toHaveLength(1);
 
       await generateSceneVisual(
         { repo, store, gemini: gemini as never },
@@ -630,6 +633,8 @@ describe('MCP production tools (narration, scene visual, render)', () => {
       const cutawayPrompt = gemini.generateImage1k.mock.calls[2]?.[0]?.prompt as string;
       expect(cutawayPrompt).toContain('3D matte');
       expect(cutawayPrompt).toContain('cross-section cutaway');
+      // Scene 3 automatically receives BOTH scene-1.png (master bible) and scene-2.png (previous scene)!
+      expect(gemini.generateImage1k.mock.calls[2]?.[0]?.referenceImages).toHaveLength(2);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

@@ -238,6 +238,22 @@ describe('GeminiProvider', () => {
                 },
               },
             ],
+          })
+          .mockResolvedValueOnce({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      inlineData: {
+                        mimeType: 'image/png',
+                        data: pngBytes.toString('base64'),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
           }),
       },
     };
@@ -257,6 +273,21 @@ describe('GeminiProvider', () => {
         config: expect.objectContaining({
           imageConfig: { aspectRatio: '9:16', imageSize: '1K' },
         }),
+      }),
+    );
+
+    const refBuf = Buffer.from('anchor-frame-1');
+    const imgWithRef = await provider.generateImage1k({
+      prompt: 'next scene zoomed in',
+      referenceImages: [{ data: refBuf, mimeType: 'image/png' }],
+    });
+    expect(imgWithRef.equals(pngBytes)).toBe(true);
+    expect(mockClient.models.generateContent).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        contents: [
+          { inlineData: { mimeType: 'image/png', data: refBuf.toString('base64') } },
+          { text: 'next scene zoomed in' },
+        ],
       }),
     );
   });

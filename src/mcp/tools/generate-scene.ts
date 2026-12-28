@@ -103,6 +103,36 @@ function buildStyledVisualPrompt(rawPrompt: string, visualStyle?: VisualStyle): 
   return `${trimmed}. Style: ${HAND_DRAWN_2D_STYLE_GUARDRAIL}`;
 }
 
+const CONTINUITY_REFERENCE_PREFIX =
+  'VISUAL CONTINUITY ANCHOR: Use the attached reference frame(s) ONLY as the master visual style bible, color palette, lighting, and recurring subject/object design so this Short looks like one seamless animated film. You MUST create a noticeably DIFFERENT camera angle, zoom scale, composition, or action matching THIS new scene (NEVER repeat the same static framing as the reference image). New scene: ';
+
+async function loadContinuityReferenceImages(
+  store: ArtifactStore,
+  runId: string,
+  sceneIndex: number,
+): Promise<Array<{ data: Buffer; mimeType: string }>> {
+  if (sceneIndex <= 1) {
+    return [];
+  }
+  const candidateIndices = Array.from(new Set([1, sceneIndex - 1])).filter(
+    (idx) => idx >= 1 && idx < sceneIndex,
+  );
+  const refs: Array<{ data: Buffer; mimeType: string }> = [];
+  for (const idx of candidateIndices) {
+    const refPath = store.getScenePath(runId, idx, 'png');
+    if (!store.exists(refPath)) continue;
+    try {
+      const data = await fs.promises.readFile(refPath);
+      if (data.length > 0) {
+        refs.push({ data, mimeType: 'image/png' });
+      }
+    } catch {
+      // Ignore unreadable sibling anchor and continue cleanly
+    }
+  }
+  return refs;
+}
+
 export async function generateSceneVisual(
   deps: GenerateSceneVisualDeps,
   rawInput: GenerateSceneVisualInput,
@@ -128,10 +158,19 @@ export async function generateSceneVisual(
   let imageCostUsd = 0;
   const reusedImage = input.reuseExistingImage && deps.store.exists(imagePath);
   if (!reusedImage) {
+    const referenceImages = await loadContinuityReferenceImages(
+      deps.store,
+      input.runId,
+      input.sceneIndex,
+    );
+    const styledPrompt = buildStyledVisualPrompt(input.visualPrompt, resolvedVisualStyle);
+    const finalPrompt =
+      referenceImages.length > 0 ? `${CONTINUITY_REFERENCE_PREFIX}${styledPrompt}` : styledPrompt;
     const imageBuffer = await deps.gemini.generateImage1k({
-      prompt: buildStyledVisualPrompt(input.visualPrompt, resolvedVisualStyle),
+      prompt: finalPrompt,
       aspectRatio: input.aspectRatio,
       ...(input.imageModel ? { model: input.imageModel } : {}),
+      ...(referenceImages.length > 0 ? { referenceImages } : {}),
     });
     await fs.promises.writeFile(imagePath, imageBuffer);
     imageCostUsd = estimateImageCostUsd(resolvedImageModel, 1);

@@ -30,6 +30,7 @@ export interface GenerateImage1kInput {
   prompt: string;
   aspectRatio?: string;
   model?: string;
+  referenceImages?: Array<{ data: Buffer; mimeType?: string }>;
 }
 
 const rawFactSchema = z.object({
@@ -341,10 +342,24 @@ export class GeminiProvider {
     const model = input.model ?? this.defaultImageModel;
     const aspectRatio = input.aspectRatio ?? '9:16';
 
+    const refs = (input.referenceImages ?? []).filter((ref) => ref.data.length > 0);
+    const contents =
+      refs.length > 0
+        ? [
+            ...refs.map((ref) => ({
+              inlineData: {
+                mimeType: ref.mimeType ?? 'image/png',
+                data: ref.data.toString('base64'),
+              },
+            })),
+            { text: input.prompt },
+          ]
+        : input.prompt;
+
     const response = await withRetry(() =>
       this.client.models.generateContent({
         model,
-        contents: input.prompt,
+        contents,
         config: {
           responseModalities: ['IMAGE'],
           imageConfig: {

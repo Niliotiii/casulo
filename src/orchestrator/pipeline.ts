@@ -1044,44 +1044,58 @@ export class PipelineOrchestrator {
         : 1;
 
     const results: GenerateSceneVisualOutput[] = new Array(plannedCalls.length);
+
+    const runOne = async (idx: number): Promise<void> => {
+      const { scene, animateAi } = plannedCalls[idx]!;
+      const output = await this.deps.mcp.callTool<GenerateSceneVisualOutput>(
+        'generate_scene_visual',
+        {
+          runId,
+          sceneIndex: scene.index,
+          visualPrompt: scene.visualPrompt,
+          ...(scene.motionPrompt ? { motionPrompt: scene.motionPrompt } : {}),
+          aspectRatio: '9:16',
+          durationSec: animateAi ? this.deps.config.falVideoDurationSec : scene.durationSec,
+          ...(reuseExistingImage ? { reuseExistingImage: true } : {}),
+          ...(overrides.imageModel ? { imageModel: overrides.imageModel } : {}),
+          ...(animateAi !== undefined ? { animateAi } : {}),
+          ...(overrides.videoModel ? { videoModel: overrides.videoModel } : {}),
+          ...(visualStyle ? { visualStyle } : {}),
+          ...(runRecord?.category ? { category: runRecord.category } : {}),
+          ...(runRecord?.topic ? { topic: runRecord.topic } : {}),
+          ...(scene.narrationExcerpt ? { narrationExcerpt: scene.narrationExcerpt } : {}),
+          ...(scene.cameraMotion ? { cameraMotion: scene.cameraMotion } : {}),
+          ...(scene.overlayEmphasis ? { overlayEmphasis: scene.overlayEmphasis } : {}),
+          ...(scene.pixelScene ? { pixelScene: scene.pixelScene } : {}),
+          ...(scene.pixelExpression ? { pixelExpression: scene.pixelExpression } : {}),
+          ...(scene.pixelAction ? { pixelAction: scene.pixelAction } : {}),
+        },
+      );
+      results[idx] = output;
+      onSceneComplete?.(scene.index);
+    };
+
+    // When generating brand-new scenes in parallel (e.g. /gerar animar), generate the first scene
+    // first so scene-1.png is written on disk and acts as the visual continuity anchor for scenes 2..N.
     let nextIdx = 0;
+    if (concurrency > 1 && !reuseExistingImage && plannedCalls.length > 1) {
+      await runOne(0);
+      nextIdx = 1;
+    }
 
     const runWorker = async (): Promise<void> => {
       while (true) {
         const myIdx = nextIdx++;
         if (myIdx >= plannedCalls.length) return;
-        const { scene, animateAi } = plannedCalls[myIdx]!;
-        const output = await this.deps.mcp.callTool<GenerateSceneVisualOutput>(
-          'generate_scene_visual',
-          {
-            runId,
-            sceneIndex: scene.index,
-            visualPrompt: scene.visualPrompt,
-            ...(scene.motionPrompt ? { motionPrompt: scene.motionPrompt } : {}),
-            aspectRatio: '9:16',
-            durationSec: animateAi ? this.deps.config.falVideoDurationSec : scene.durationSec,
-            ...(reuseExistingImage ? { reuseExistingImage: true } : {}),
-            ...(overrides.imageModel ? { imageModel: overrides.imageModel } : {}),
-            ...(animateAi !== undefined ? { animateAi } : {}),
-            ...(overrides.videoModel ? { videoModel: overrides.videoModel } : {}),
-            ...(visualStyle ? { visualStyle } : {}),
-            ...(runRecord?.category ? { category: runRecord.category } : {}),
-            ...(runRecord?.topic ? { topic: runRecord.topic } : {}),
-            ...(scene.narrationExcerpt ? { narrationExcerpt: scene.narrationExcerpt } : {}),
-            ...(scene.cameraMotion ? { cameraMotion: scene.cameraMotion } : {}),
-            ...(scene.overlayEmphasis ? { overlayEmphasis: scene.overlayEmphasis } : {}),
-            ...(scene.pixelScene ? { pixelScene: scene.pixelScene } : {}),
-            ...(scene.pixelExpression ? { pixelExpression: scene.pixelExpression } : {}),
-            ...(scene.pixelAction ? { pixelAction: scene.pixelAction } : {}),
-          },
-        );
-        results[myIdx] = output;
-        onSceneComplete?.(scene.index);
+        await runOne(myIdx);
       }
     };
 
-    const workerCount = Math.min(concurrency, Math.max(1, plannedCalls.length));
-    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    const remaining = Math.max(0, plannedCalls.length - nextIdx);
+    const workerCount = Math.min(concurrency, remaining);
+    if (workerCount > 0) {
+      await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    }
     return results;
   }
 

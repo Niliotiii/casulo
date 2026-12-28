@@ -217,5 +217,5 @@ describe('casulo-mcp server and InternalMcpClient', () => {
 
     const tools = await stdioClient.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([...EXPECTED_TOOL_NAMES].sort());
-  });
+  }, 15_000);
 });

@@ -199,6 +199,7 @@ describe('research_topic & write_script_and_storyboard', () => {
         }),
         generateStructuredJson: vi.fn().mockResolvedValue({
           titleCard: 'COMO ERGUERAM ISSO?!',
+          characterSheet: 'young Egyptian builder with short black hair, white linen tunic, leather sandals',
           narrationText:
             'Como foram construídas as pirâmides do Egito sem guindastes modernos? Eles molhavam a areia na frente dos trenós...',
           estimatedSeconds: 31,
@@ -223,15 +224,20 @@ describe('research_topic & write_script_and_storyboard', () => {
           angle: 'Engenharia, rampas e trenós na areia molhada',
         },
       );
-      await writeScriptAndStoryboard(
+      const written = await writeScriptAndStoryboard(
         { repo, store, gemini: gemini as never },
         { runId: 'r-how', researchPath: res.researchPath, hookFormula: 'Como realmente foi...' },
       );
 
+      expect(written.characterSheet).toContain('Egyptian builder');
       const prompt = gemini.generateStructuredJson.mock.calls[0]?.[0]?.prompt as string;
       expect(prompt).toContain('EXPLICATIVO');
       expect(prompt).toContain('Mecanismo passo a passo');
       expect(prompt).not.toContain('Escada de consequências');
+      expect(prompt).toContain('characterSheet');
+      expect(prompt).toContain('empty grey floor');
+      expect(prompt).toContain('rim light');
+      expect(prompt).toContain('UMA ÚNICA micro-ação');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

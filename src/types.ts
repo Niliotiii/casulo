@@ -83,6 +83,7 @@ export interface ScenePlan {
 
 export interface ScriptStoryboard {
   titleCard?: string;
+  characterSheet?: string;
   narrationText: string;
   estimatedSeconds: number;
   scenes: ScenePlan[];

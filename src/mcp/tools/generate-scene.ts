@@ -49,7 +49,7 @@ export interface GenerateSceneVisualDeps {
 }
 
 const HAND_DRAWN_2D_STYLE_GUARDRAIL =
-  '2D hand-drawn cartoon animation frame by a human illustrator, clean uniform black ink outlines, flat solid matte cel colors with crisp simple 2-tone shadows, uncluttered simple background, natural daylight palette, maximum 1 to 3 clear foreground characters or objects. Strictly no text, no letters, no numbers, no signs, no watermarks, no crowds, no 3D render, no neon glow, no airbrush gradients, no film grain, no floating dust particles.';
+  '2D hand-drawn cartoon animation frame by a human illustrator, clean uniform black ink outlines, flat solid matte cel colors with crisp simple 2-tone shadows, subtle crisp 2D rim light separating subject from background, rich cohesive vibrant daylight palette, clear contextual storytelling environment (never an empty grey floor or blank studio void), uncluttered composition with maximum 1 to 3 clear foreground characters or objects. Strictly no text, no letters, no numbers, no signs, no watermarks, no crowds, no 3D render, no neon glow, no airbrush gradients, no film grain, no floating dust particles.';
 
 function buildStyledVisualPrompt(rawPrompt: string): string {
   const trimmed = rawPrompt.trim();

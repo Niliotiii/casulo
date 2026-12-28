@@ -958,6 +958,7 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
     const resolvedStyle: VisualStyle =
       run.overridesJson?.visualStyle ?? script?.visualStyle ?? '2d_cartoon';
     const isPixelArt = resolvedStyle === '8bit_code';
+    const isMinimalPuppet = resolvedStyle === 'minimal_25d';
     const baseImageModel = run.overridesJson?.imageModel ?? config.defaultImageModel;
     const imageModel = `${baseImageModel} (${VISUAL_STYLE_LABELS[resolvedStyle]})`;
     const ttsLabel = `${run.overridesJson?.ttsProvider ?? 'gemini'} (${run.overridesJson?.ttsVoice ?? config.defaultTtsVoice})`;
@@ -969,7 +970,11 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
         !store.exists(store.getScenePath(runId, scene.index, 'mp4')) &&
         store.exists(store.getSceneForegroundPath(runId, scene.index)),
     ).length;
-    const retroSuffix = isPixelArt ? ' + scanlines retrô' : '';
+    const retroSuffix = isPixelArt
+      ? ' + scanlines retrô'
+      : isMinimalPuppet && aiClipCount === 0
+        ? ' + Puppet 2.5D Lip-Sync'
+        : '';
     const videoLabel =
       aiClipCount > 0
         ? `${run.overridesJson?.videoModel ?? config.falVideoModel} (${aiClipCount} cena${aiClipCount > 1 ? 's' : ''} IA${fgCutoutCount > 0 ? ` + ${fgCutoutCount} paralaxe 2.5D` : ' + 2.5D'}${retroSuffix})`

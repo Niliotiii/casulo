@@ -17,10 +17,11 @@
   "dependencies": {
     "@google/genai": "^1.0.0",
     "@modelcontextprotocol/sdk": "^1.12.0",
+    "@napi-rs/canvas": "^1.2.1",
     "better-sqlite3": "^11.10.0",
     "dotenv": "^16.5.0",
-    "grammy": "^1.36.0",
     "googleapis": "^148.0.0",
+    "grammy": "^1.36.0",
     "node-cron": "^3.0.3",
     "zod": "^3.25.0"
   },

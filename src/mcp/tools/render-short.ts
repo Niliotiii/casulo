@@ -7,6 +7,7 @@ import type { ArtifactStore } from '../../storage/artifacts.js';
 import { generateAssSubtitles, type CaptionRenderOptions } from '../../media/captions.js';
 import { loadMusicCatalog, pickMusicTrack } from '../../media/music.js';
 import { renderShortVideo, type RenderSceneInput } from '../../media/ffmpeg.js';
+import { renderPuppetMotionOverlay } from '../../media/puppet-motion-engine.js';
 import { alignSceneDurationsToCaptions } from '../../media/scene-timing.js';
 import { ensureRunRecord } from './ensure-run.js';
 
@@ -35,6 +36,7 @@ export interface RenderShortDeps {
   store: ArtifactStore;
   musicDir: string;
   renderVideo?: typeof renderShortVideo;
+  renderPuppetOverlay?: typeof renderPuppetMotionOverlay;
 }
 
 function resolveCaptionStyleOptions(captionStyle?: string): CaptionRenderOptions | undefined {
@@ -149,21 +151,50 @@ export async function renderShort(
   const assPath = path.join(deps.store.getRunDir(input.runId), 'captions.ass');
   await fs.promises.writeFile(assPath, assContent, 'utf8');
 
-  const retroPixelLook =
-    script.visualStyle === '8bit_code' || run.overridesJson?.visualStyle === '8bit_code';
+  const resolvedStyle = script.visualStyle ?? run.overridesJson?.visualStyle ?? '2d_cartoon';
+  const retroPixelLook = resolvedStyle === '8bit_code';
+  const allVideoScenes = resolvedScenes.every((s) => s.assetType === 'video');
+
+  let overlayVideoPath: string | null = null;
+  if (resolvedStyle === 'minimal_25d' && !allVideoScenes) {
+    const puppetRenderer = deps.renderPuppetOverlay ?? renderPuppetMotionOverlay;
+    const movPath = path.join(deps.store.getRunDir(input.runId), `puppet-overlay-v${version}.mov`);
+    try {
+      await puppetRenderer({
+        scenes: sortedScenes,
+        sceneDurationsSec: alignedDurations,
+        captions,
+        narrationPath,
+        category: run.category,
+        outputMovPath: movPath,
+      });
+      overlayVideoPath = movPath;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[render] Puppet overlay fallback (run=${input.runId}): ${msg}`);
+    }
+  }
 
   const outputPath = deps.store.getOutputVideoPath(input.runId, version);
   const renderer = deps.renderVideo ?? renderShortVideo;
-  const rendered = await renderer({
-    scenes: resolvedScenes,
-    narrationPath,
-    assPath,
-    musicPath,
-    enableCutSfx: true,
-    enableProceduralBedFallback: true,
-    ...(retroPixelLook ? { retroPixelLook: true } : {}),
-    outputPath,
-  });
+  let rendered;
+  try {
+    rendered = await renderer({
+      scenes: resolvedScenes,
+      narrationPath,
+      assPath,
+      musicPath,
+      ...(overlayVideoPath ? { overlayVideoPath } : {}),
+      enableCutSfx: true,
+      enableProceduralBedFallback: true,
+      ...(retroPixelLook ? { retroPixelLook: true } : {}),
+      outputPath,
+    });
+  } finally {
+    if (overlayVideoPath) {
+      await fs.promises.rm(overlayVideoPath, { force: true }).catch(() => undefined);
+    }
+  }
 
   if (version !== run.version) {
     deps.repo.updateRun(input.runId, { version });

@@ -72,7 +72,7 @@ const PIXEL_ART_8BIT_STYLE_GUARDRAIL =
   'Authentic 16-bit / 8-bit retro pixel art illustration by a master indie game artist (SNES / GBA / Celeste aesthetic), crisp visible square pixel grid with clean dark pixel outlines, rich limited retro color palette with deliberate pixel shading and subtle dithering, expressive pixel-art characters and detailed contextual pixel-art environment (never an empty grey floor or blank void), dramatic vertical 9:16 framing with 1 to 3 clear focal subjects strictly matching the described scene (never add unmentioned explosions, fire, or shockwaves). Strictly no text, no letters, no numbers, no HUD overlays, no UI bars, no watermarks, no blurry anti-aliasing, no 3D render, no photorealism.';
 
 const MINIMAL_25D_STYLE_GUARDRAIL =
-  'Stylized 2.5D paper-cutout toon animation frame (Oversimplified / Paper Mario / storybook diorama aesthetic): minimalist flat 2D characters with round pale heads, crisp uniform black ink outlines, simple expressive dot/line eyes and minimal comic mouths, wearing clean solid-colored outfits, placed inside a charming stylized 2.5D architectural or landscape background with warm matte colors, subtle dark outlines, soft ambient lighting, and clean depth separation. Uncluttered vertical 9:16 framing with 1 to 3 clear focal characters strictly matching the scene (never add unmentioned explosions or fire). Strictly no text, no letters, no numbers, no speech bubbles, no watermarks, no realistic human faces, no photographic textures, no neon glow.';
+  'Stylized 2.5D storybook diorama environment (Oversimplified / Paper Mario / Me Conta Rall aesthetic): charming architectural, historical, or everyday scenery rendered with warm matte flat colors, crisp uniform dark ink outlines, clean depth layering, and soft ambient daylight. Leave clear uncluttered foreground stage space in the lower-center for an animated narrator character (do NOT place a large character staring at the camera in the center foreground; focus on expressive settings, landmarks, and storytelling props strictly matching the scene, never adding unmentioned explosions or fire). Strictly no text, no letters, no numbers, no speech bubbles, no watermarks, no realistic human faces, no photographic textures, no neon glow.';
 
 const CUTAWAY_3D_STYLE_GUARDRAIL =
   'Clean stylized 3D matte engineering explainer render (Blender Cycles / cutaway miniature diorama aesthetic): smooth matte clay-like materials with soft even studio lighting, ultra-clean uncluttered pastel or deep-navy technical backdrop, crisp architectural or mechanical cross-section cutaway cleanly revealing internal chambers, gears, pipes, airflow, or fluid paths with clear color-coded contrast (amber, cyan, coral red, teal), dramatic vertical 9:16 framing focused on 1 clear mechanical or structural subject with zero visual clutter (never add unmentioned explosions or fire). Strictly no text, no letters, no numbers, no labels, no callout tags, no watermarks, no photorealistic grunge, no lens flare.';
@@ -86,7 +86,7 @@ function buildStyledVisualPrompt(rawPrompt: string, visualStyle?: VisualStyle): 
     return `${trimmed}. Style: ${PIXEL_ART_8BIT_STYLE_GUARDRAIL}`;
   }
   if (visualStyle === 'minimal_25d') {
-    if (/paper-cutout/i.test(trimmed) && /no text/i.test(trimmed)) {
+    if (/storybook diorama/i.test(trimmed) && /no text/i.test(trimmed)) {
       return trimmed;
     }
     return `${trimmed}. Style: ${MINIMAL_25D_STYLE_GUARDRAIL}`;

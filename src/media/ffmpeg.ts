@@ -80,6 +80,7 @@ export interface RenderShortInput {
   narrationPath: string;
   assPath?: string | null;
   musicPath?: string | null;
+  overlayVideoPath?: string | null;
   enableCutSfx?: boolean;
   enableProceduralBedFallback?: boolean;
   retroPixelLook?: boolean;
@@ -353,6 +354,12 @@ export function buildRenderFfmpegArgs(input: RenderShortInput, totalDurationSec:
     args.push('-stream_loop', '-1', '-i', input.musicPath);
   }
 
+  const hasOverlayVideo = Boolean(input.overlayVideoPath);
+  const overlayVideoIdx = hasOverlayVideo ? nextInputIdx++ : -1;
+  if (hasOverlayVideo && input.overlayVideoPath) {
+    args.push('-i', input.overlayVideoPath);
+  }
+
   const filterParts: string[] = [];
 
   for (let i = 0; i < input.scenes.length; i += 1) {
@@ -422,18 +429,35 @@ export function buildRenderFfmpegArgs(input: RenderShortInput, totalDurationSec:
     }
   }
 
-  const postVideoFilters = input.retroPixelLook
+  const gradeFilters = input.retroPixelLook
     ? [
         'eq=contrast=1.06:saturation=1.10:brightness=0.005',
         'drawgrid=w=0:h=6:t=1:c=black@0.12',
         'vignette=angle=PI/5',
       ]
     : ['eq=contrast=1.03:saturation=1.05:brightness=0.005', 'vignette=angle=PI/5'];
-  if (input.assPath) {
-    postVideoFilters.push(`ass=filename=${escapeAssFilterPath(input.assPath)}`);
+
+  if (hasOverlayVideo && overlayVideoIdx >= 0) {
+    filterParts.push(`${currentVideoLabel}${gradeFilters.join(',')}[vgraded]`);
+    filterParts.push(
+      `[${overlayVideoIdx}:v]scale=${OUTPUT_WIDTH}:${OUTPUT_HEIGHT}:flags=lanczos,format=rgba,fps=${FPS},setpts=PTS-STARTPTS[vpuppet]`,
+    );
+    const postOverlayFilters: string[] = [];
+    if (input.assPath) {
+      postOverlayFilters.push(`ass=filename=${escapeAssFilterPath(input.assPath)}`);
+    }
+    postOverlayFilters.push('format=yuv420p');
+    filterParts.push(
+      `[vgraded][vpuppet]overlay=0:0:shortest=1,${postOverlayFilters.join(',')}[vout]`,
+    );
+  } else {
+    const postVideoFilters = [...gradeFilters];
+    if (input.assPath) {
+      postVideoFilters.push(`ass=filename=${escapeAssFilterPath(input.assPath)}`);
+    }
+    postVideoFilters.push('format=yuv420p');
+    filterParts.push(`${currentVideoLabel}${postVideoFilters.join(',')}[vout]`);
   }
-  postVideoFilters.push('format=yuv420p');
-  filterParts.push(`${currentVideoLabel}${postVideoFilters.join(',')}[vout]`);
 
   const narrNorm =
     `[${narrationIdx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,` +

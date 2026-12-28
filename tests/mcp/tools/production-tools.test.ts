@@ -615,8 +615,8 @@ describe('MCP production tools (narration, scene visual, render)', () => {
         },
       );
       const minimalPrompt = gemini.generateImage1k.mock.calls[1]?.[0]?.prompt as string;
-      expect(minimalPrompt).toContain('paper-cutout');
-      expect(minimalPrompt).toContain('dot/line eyes');
+      expect(minimalPrompt).toContain('storybook diorama');
+      expect(minimalPrompt).toContain('narrator character');
 
       await generateSceneVisual(
         { repo, store, gemini: gemini as never },

@@ -107,42 +107,47 @@ export function selectVisualStyleForContent(params: {
   if (params.explicitStyle) {
     return params.explicitStyle;
   }
-  if (params.mode === '2d_cartoon' || params.mode === '8bit_code') {
+  if (params.mode !== 'auto') {
     return params.mode;
   }
 
-  // Never allow more than 2 consecutive runs with the same style
-  const recent = params.recentStyles;
-  if (recent.length >= 2 && recent[0] === recent[1]) {
-    return recent[0] === '8bit_code' ? '2d_cartoon' : '8bit_code';
-  }
-
-  const window = recent.slice(0, 6);
-  let count8bit = 0;
-  let count2d = 0;
-  for (const s of window) {
-    if (s === '8bit_code') count8bit += 1;
-    else count2d += 1;
-  }
-
-  if (count8bit < count2d) {
-    return '8bit_code';
-  }
-  if (count2d < count8bit) {
-    return '2d_cartoon';
-  }
-
-  // When balanced, use content affinity (tech/science/how-it-works lean 8-bit; narrative history/finance lean 2D),
-  // while still avoiding repeating the immediately preceding style if possible.
-  if (recent.length > 0) {
-    return recent[0] === '8bit_code' ? '2d_cartoon' : '8bit_code';
-  }
-
   const isHow = inferHookFormat(params.hookFormula) === 'how';
+  let affinityOrder: VisualStyle[];
   if (params.category === 'tecnologia' || (params.category === 'ciencia' && isHow)) {
-    return '8bit_code';
+    affinityOrder = ['cutaway_3d', '8bit_code', 'minimal_25d', '2d_cartoon'];
+  } else if (params.category === 'historia') {
+    affinityOrder = ['minimal_25d', '2d_cartoon', 'cutaway_3d', '8bit_code'];
+  } else if (params.category === 'financas') {
+    affinityOrder = ['minimal_25d', '2d_cartoon', '8bit_code', 'cutaway_3d'];
+  } else {
+    affinityOrder = ['2d_cartoon', 'cutaway_3d', '8bit_code', 'minimal_25d'];
   }
-  return '2d_cartoon';
+
+  const recent = params.recentStyles;
+  const lastStyle = recent[0];
+  const window = recent.slice(0, 8);
+  const counts = new Map<VisualStyle, number>();
+  for (const style of affinityOrder) {
+    counts.set(style, 0);
+  }
+  for (const s of window) {
+    counts.set(s, (counts.get(s) ?? 0) + 1);
+  }
+
+  // Prefer styles that differ from the immediately preceding video; pick least-used in window,
+  // breaking ties by content affinity so all 4 styles rotate evenly while fitting the topic.
+  const candidates =
+    lastStyle !== undefined ? affinityOrder.filter((s) => s !== lastStyle) : affinityOrder;
+  let best = candidates[0] ?? affinityOrder[0]!;
+  let bestCount = counts.get(best) ?? 0;
+  for (const candidate of candidates.slice(1)) {
+    const c = counts.get(candidate) ?? 0;
+    if (c < bestCount) {
+      best = candidate;
+      bestCount = c;
+    }
+  }
+  return best;
 }
 
 export const pickTopicInputSchema = z.object({

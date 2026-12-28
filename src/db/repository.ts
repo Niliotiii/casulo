@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
 import {
   CATEGORIES,
+  VISUAL_STYLE_LABELS,
+  VISUAL_STYLES,
   type Category,
   type ChannelStrategySummary,
   type CostEventRecord,
@@ -1318,11 +1320,13 @@ export class CasuloRepository {
     return info.changes;
   }
 
-  listRecentVisualStyles(limit = 6): VisualStyle[] {
+  listRecentVisualStyles(limit = 8): VisualStyle[] {
+    const valid = new Set<string>(VISUAL_STYLES);
     const runs = this.listRecentRuns(limit);
-    return runs.map((run) =>
-      run.overridesJson?.visualStyle === '8bit_code' ? '8bit_code' : '2d_cartoon',
-    );
+    return runs.map((run) => {
+      const s = run.overridesJson?.visualStyle;
+      return s && valid.has(s) ? (s as VisualStyle) : '2d_cartoon';
+    });
   }
 
   getChannelStrategySummary(batchSize = 10): ChannelStrategySummary {
@@ -1386,6 +1390,7 @@ export class CasuloRepository {
         .sort((a, b) => (b.avgViews ?? -1) - (a.avgViews ?? -1) || b.videoCount - a.videoCount);
     };
 
+    const validStyles = new Set<string>(VISUAL_STYLES);
     const styleEntries = rows.map((row) => {
       let overrides: RunOverrides | null = null;
       if (row.overrides_json) {
@@ -1395,11 +1400,12 @@ export class CasuloRepository {
           overrides = null;
         }
       }
+      const rawStyle = overrides?.visualStyle;
       const style: VisualStyle =
-        overrides?.visualStyle === '8bit_code' ? '8bit_code' : '2d_cartoon';
+        rawStyle && validStyles.has(rawStyle) ? (rawStyle as VisualStyle) : '2d_cartoon';
       return {
         key: style,
-        label: style === '8bit_code' ? '8-bit (Código)' : '2D Cartoon',
+        label: VISUAL_STYLE_LABELS[style],
         viewCount: row.view_count,
       };
     });

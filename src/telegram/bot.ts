@@ -17,6 +17,7 @@ import {
 import { isHttpUrl } from '../utils/url.js';
 import {
   CATEGORIES,
+  VISUAL_STYLE_LABELS,
   type CaptionTrack,
   type Category,
   type ResearchDossier,
@@ -102,12 +103,37 @@ function normalizeCategoryArg(raw: string): Category | null {
 }
 
 function parseStyleToken(token: string): VisualStyle | null {
-  const norm = token.trim().toLowerCase();
-  if (norm === '8bit' || norm === '8-bit' || norm === 'pixel' || norm === '8bit_code') {
+  const norm = token
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (norm === '8bit' || norm === '8-bit' || norm === '16bit' || norm === 'pixel' || norm === '8bit_code') {
     return '8bit_code';
   }
   if (norm === '2d' || norm === 'cartoon' || norm === '2d_cartoon') {
     return '2d_cartoon';
+  }
+  if (
+    norm === 'minimal' ||
+    norm === 'minimalista' ||
+    norm === '25d' ||
+    norm === '2.5d' ||
+    norm === 'rall' ||
+    norm === 'boneco' ||
+    norm === 'minimal_25d'
+  ) {
+    return 'minimal_25d';
+  }
+  if (
+    norm === '3d' ||
+    norm === 'cutaway' ||
+    norm === 'raiox' ||
+    norm === 'raio-x' ||
+    norm === 'engenho' ||
+    norm === 'cutaway_3d'
+  ) {
+    return 'cutaway_3d';
   }
   return null;
 }
@@ -291,7 +317,7 @@ function buildApprovalSummaryHtml(params: {
 
 export const TELEGRAM_BOT_COMMANDS = [
   { command: 'comandos', description: 'Lista todos os comandos disponíveis' },
-  { command: 'gerar', description: 'Gera Short agora (categoria, 8bit/2d, 30s/60s, tema)' },
+  { command: 'gerar', description: 'Gera Short agora (2d/8bit/minimal/3d, 30s/60s, tema)' },
   { command: 'fila', description: 'Enfileira tema para o próximo agendamento' },
   { command: 'status', description: 'Fila pendente, publicados, falhas e agendador' },
   { command: 'views', description: 'Ranking de views dos vídeos (maior para menor)' },
@@ -307,11 +333,11 @@ function getHelpText(): string {
   return [
     '📋 Comandos disponíveis:',
     '• /comandos (ou /ajuda, /help) — lista todos os comandos disponíveis',
-    '• /gerar [8bit|2d] [30s|60s] [categoria] [tema] — gera Short agora (ex.: /gerar 8bit Como funcionam cabos submarinos?, /gerar historia: E se Roma não caísse?)',
+    '• /gerar [2d|8bit|minimal|3d] [30s|60s] [categoria] [tema] — gera Short agora (ex.: /gerar 3d Como a bomba de gasolina desarma?, /gerar minimal historia: A história que parece dorama)',
     '• /fila [categoria] <tema/contexto> — coloca um tema na fila para o próximo agendamento (use /fila para ver, /fila remover <id> ou /fila limpar)',
     '• /status — mostra fila de temas, pendentes, falhas, publicados e agendador',
     '• /views (ou /ranking) — ranking de views dos vídeos publicados (maior → menor)',
-    '• /estrategia — progresso do lote de 10 vídeos e média de views por estilo (2D vs 8-bit), formato e categoria',
+    '• /estrategia — progresso do lote de 10 vídeos e média de views por estilo (2D, 8-bit, Minimalista 2.5D, 3D Cutaway), formato e categoria',
     '• /custos — resumo de gastos em US$ e R$, câmbio atual e tabela fal.ai',
     '• /config — exibe modelos padrão, estilo visual, duração-alvo, 2.5D, cron e limites',
     '• /pausar — pausa os agendamentos automáticos',
@@ -356,7 +382,7 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
 
     const tags = [
       category,
-      visualStyle === '8bit_code' ? '8-bit' : visualStyle === '2d_cartoon' ? '2D' : undefined,
+      visualStyle ? VISUAL_STYLE_LABELS[visualStyle] : undefined,
       targetDurationSec ? `~${targetDurationSec}s` : undefined,
     ].filter((x): x is string => Boolean(x));
     const tagStr = tags.length > 0 ? ` (${tags.join(', ')})` : '';
@@ -627,7 +653,7 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
       `Cron: ${config.cronSchedules.join(', ')}`,
       `Timezone: ${config.timezone}`,
       `Duração-alvo: ${config.shortDurationMode ?? '60s'} (re-hooks a cada ~10s)`,
-      `Estilo visual: ${config.visualStyleMode ?? 'auto'} (2D Cartoon ↔ Pixel Art 8-bit/16-bit)`,
+      `Estilo visual: ${config.visualStyleMode ?? 'auto'} (2D Cartoon | Pixel Art 8-bit | Minimalista 2.5D | 3D Cutaway)`,
       `Limite de pendentes: ${config.maxPendingApprovals}`,
       `Limite de substituições por slot: ${config.maxAutoReplacementsPerSlot}`,
       `Retenção de artefatos: ${config.retentionDays} dias`,
@@ -875,12 +901,11 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
       run.overridesJson?.musicTrackId ||
       'bed procedural + SFX';
     const llmModel = run.overridesJson?.llmModel ?? config.defaultLlmModel;
-    const isPixelArt =
-      run.overridesJson?.visualStyle === '8bit_code' || script?.visualStyle === '8bit_code';
+    const resolvedStyle: VisualStyle =
+      run.overridesJson?.visualStyle ?? script?.visualStyle ?? '2d_cartoon';
+    const isPixelArt = resolvedStyle === '8bit_code';
     const baseImageModel = run.overridesJson?.imageModel ?? config.defaultImageModel;
-    const imageModel = isPixelArt
-      ? `${baseImageModel} (Pixel Art 8-bit/16-bit)`
-      : baseImageModel;
+    const imageModel = `${baseImageModel} (${VISUAL_STYLE_LABELS[resolvedStyle]})`;
     const ttsLabel = `${run.overridesJson?.ttsProvider ?? 'gemini'} (${run.overridesJson?.ttsVoice ?? config.defaultTtsVoice})`;
     const aiClipCount = (script?.scenes ?? []).filter((scene) =>
       store.exists(store.getScenePath(runId, scene.index, 'mp4')),

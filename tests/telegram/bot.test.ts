@@ -981,6 +981,47 @@ describe('Telegram bot, webhook security, and HTTP entrypoint', () => {
       { visualStyle: '8bit_code', targetDurationSec: 32 },
     );
 
+    // Also parse minimal_25d ("minimal") and cutaway_3d ("3d") flags in /gerar
+    h.orchestrator.startManualRun.mockResolvedValueOnce({
+      id: 'run_min',
+      slotKey: 'manual:2',
+      replacementCount: 0,
+      status: 'AWAITING_APPROVAL',
+      category: 'historia',
+      version: 1,
+      estimatedCostUsd: 0.03,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    await h.controller.bot.handleUpdate(
+      textUpdate(1001, OWNER_CHAT_ID, '/gerar minimal historia: A história que parece dorama'),
+    );
+    expect(h.orchestrator.startManualRun).toHaveBeenCalledWith(
+      'historia',
+      'A história que parece dorama',
+      { visualStyle: 'minimal_25d', targetDurationSec: undefined },
+    );
+
+    h.orchestrator.startManualRun.mockResolvedValueOnce({
+      id: 'run_3d',
+      slotKey: 'manual:3',
+      replacementCount: 0,
+      status: 'AWAITING_APPROVAL',
+      category: 'ciencia',
+      version: 1,
+      estimatedCostUsd: 0.03,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    await h.controller.bot.handleUpdate(
+      textUpdate(1002, OWNER_CHAT_ID, '/gerar 3d Como a bomba de gasolina desarma?'),
+    );
+    expect(h.orchestrator.startManualRun).toHaveBeenCalledWith(
+      undefined,
+      'Como a bomba de gasolina desarma?',
+      { visualStyle: 'cutaway_3d', targetDurationSec: undefined },
+    );
+
     // Populate runs across both styles + formats and test /estrategia
     h.repo.createRun({
       id: 'run_s1',
@@ -1040,7 +1081,7 @@ describe('Telegram bot, webhook security, and HTTP entrypoint', () => {
     await h.controller.bot.handleUpdate(textUpdate(101, OWNER_CHAT_ID, '/estrategia'));
     const strategyText = String(h.apiCalls.at(-1)?.payload.text);
     expect(strategyText).toContain('Lote #1: 2/10 vídeos');
-    expect(strategyText).toContain('8-bit (Código)');
+    expect(strategyText).toContain('Pixel Art 8-bit/16-bit');
     expect(strategyText).toContain('2D Cartoon');
     expect(strategyText).toContain('Como / Por que');
     expect(strategyText).toContain('E se...');

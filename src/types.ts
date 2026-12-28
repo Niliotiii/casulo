@@ -1,10 +1,23 @@
 export const CATEGORIES = ['financas', 'tecnologia', 'ciencia', 'historia'] as const;
 export type Category = (typeof CATEGORIES)[number];
 
-export const VISUAL_STYLES = ['2d_cartoon', '8bit_code'] as const;
+export const VISUAL_STYLES = ['2d_cartoon', '8bit_code', 'minimal_25d', 'cutaway_3d'] as const;
 export type VisualStyle = (typeof VISUAL_STYLES)[number];
 
-export const VISUAL_STYLE_MODES = ['auto', '2d_cartoon', '8bit_code'] as const;
+export const VISUAL_STYLE_LABELS: Record<VisualStyle, string> = {
+  '2d_cartoon': '2D Cartoon',
+  '8bit_code': 'Pixel Art 8-bit/16-bit',
+  minimal_25d: 'Minimalista 2.5D',
+  cutaway_3d: '3D Matte Cutaway',
+};
+
+export const VISUAL_STYLE_MODES = [
+  'auto',
+  '2d_cartoon',
+  '8bit_code',
+  'minimal_25d',
+  'cutaway_3d',
+] as const;
 export type VisualStyleMode = (typeof VISUAL_STYLE_MODES)[number];
 
 export const SHORT_DURATION_MODES = ['30s', '60s', 'auto'] as const;

@@ -251,7 +251,7 @@ describe('pick_topic MCP tool', () => {
     expect(inferHookFormat('Por que bastaria uma única decisão para que...')).toBe('speculative');
     expect(detectCustomTopicFormat('Por que janelas de avião são arredondadas?')).toBe('how');
 
-    // Empty history: technology + how-it-works leans 8bit_code; historia speculative leans 2d_cartoon
+    // Empty history: technology + how-it-works leans cutaway_3d; historia leans minimal_25d; ciencia speculative leans 2d_cartoon
     expect(
       selectVisualStyleForContent({
         mode: 'auto',
@@ -259,7 +259,7 @@ describe('pick_topic MCP tool', () => {
         category: 'tecnologia',
         hookFormula: 'Como funciona na prática...',
       }),
-    ).toBe('8bit_code');
+    ).toBe('cutaway_3d');
     expect(
       selectVisualStyleForContent({
         mode: 'auto',
@@ -267,35 +267,43 @@ describe('pick_topic MCP tool', () => {
         category: 'historia',
         hookFormula: 'E se...',
       }),
-    ).toBe('2d_cartoon');
-
-    // Never allows >2 consecutive runs with the same style
+    ).toBe('minimal_25d');
     expect(
       selectVisualStyleForContent({
         mode: 'auto',
-        recentStyles: ['2d_cartoon', '2d_cartoon'],
+        recentStyles: [],
+        category: 'ciencia',
+        hookFormula: 'E se...',
+      }),
+    ).toBe('2d_cartoon');
+
+    // Never repeats the immediately preceding style; rotates across all 4 styles
+    expect(
+      selectVisualStyleForContent({
+        mode: 'auto',
+        recentStyles: ['minimal_25d', 'minimal_25d'],
         category: 'historia',
         hookFormula: 'E se...',
       }),
-    ).toBe('8bit_code');
+    ).toBe('2d_cartoon');
 
-    // Balances counts over window and respects explicit override
+    // Balances counts over 8-video window and respects explicit override
     expect(
       selectVisualStyleForContent({
         mode: 'auto',
-        recentStyles: ['8bit_code'],
+        recentStyles: ['cutaway_3d'],
         category: 'tecnologia',
         hookFormula: 'Como...',
       }),
-    ).toBe('2d_cartoon');
+    ).toBe('8bit_code');
     expect(
       selectVisualStyleForContent({
         mode: '2d_cartoon',
         recentStyles: ['2d_cartoon', '2d_cartoon'],
         category: 'tecnologia',
         hookFormula: 'Como...',
-        explicitStyle: '8bit_code',
+        explicitStyle: 'cutaway_3d',
       }),
-    ).toBe('8bit_code');
+    ).toBe('cutaway_3d');
   });
 });

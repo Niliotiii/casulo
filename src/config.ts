@@ -112,7 +112,7 @@ const envSchema = z.object({
   ),
   VISUAL_STYLE_MODE: z.preprocess(
     (value) => (typeof value === 'string' && value.trim() !== '' ? value.trim().toLowerCase() : undefined),
-    z.enum(['auto', '2d_cartoon', '8bit_code']).default('auto'),
+    z.enum(['auto', '2d_cartoon', '8bit_code', 'minimal_25d', 'cutaway_3d']).default('auto'),
   ),
 });
 
@@ -151,7 +151,7 @@ export interface AppConfig {
   enable25dParallax: boolean;
   deferAiVideoToApproval: boolean;
   shortDurationMode: '30s' | '60s' | 'auto';
-  visualStyleMode: 'auto' | '2d_cartoon' | '8bit_code';
+  visualStyleMode: 'auto' | '2d_cartoon' | '8bit_code' | 'minimal_25d' | 'cutaway_3d';
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {

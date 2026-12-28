@@ -868,7 +868,7 @@ export class PipelineOrchestrator {
     visualStyle?: VisualStyle;
     targetDurationSec?: number;
   }): Promise<RunRecord> {
-    const recentStylesBeforeRun = this.deps.repo.listRecentVisualStyles(6);
+    const recentStylesBeforeRun = this.deps.repo.listRecentVisualStyles(8);
     const resolvedTargetDurationSec = this.resolveTargetDurationSec(params.targetDurationSec);
     const runId = this.generateRunId();
     const run = this.deps.repo.createRun({

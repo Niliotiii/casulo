@@ -603,6 +603,33 @@ describe('MCP production tools (narration, scene visual, render)', () => {
           model: 'gemini-2.5-flash-image',
         }),
       ]);
+
+      // Verify minimal_25d and cutaway_3d style guardrails are applied properly
+      await generateSceneVisual(
+        { repo, store, gemini: gemini as never },
+        {
+          runId: 'run-8bit',
+          sceneIndex: 2,
+          visualPrompt: 'Minimalist Joseon king reading a scroll on a wooden palace courtyard',
+          visualStyle: 'minimal_25d',
+        },
+      );
+      const minimalPrompt = gemini.generateImage1k.mock.calls[1]?.[0]?.prompt as string;
+      expect(minimalPrompt).toContain('paper-cutout');
+      expect(minimalPrompt).toContain('dot/line eyes');
+
+      await generateSceneVisual(
+        { repo, store, gemini: gemini as never },
+        {
+          runId: 'run-8bit',
+          sceneIndex: 3,
+          visualPrompt: 'Cross-section of fuel pump nozzle showing Venturi air tube',
+          visualStyle: 'cutaway_3d',
+        },
+      );
+      const cutawayPrompt = gemini.generateImage1k.mock.calls[2]?.[0]?.prompt as string;
+      expect(cutawayPrompt).toContain('3D matte');
+      expect(cutawayPrompt).toContain('cross-section cutaway');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

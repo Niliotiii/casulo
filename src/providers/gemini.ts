@@ -143,15 +143,14 @@ export function zodToJsonSchema(schema: z.ZodTypeAny): Record<string, unknown> {
         anyOf: (def.options as z.ZodTypeAny[]).map((opt) => zodToJsonSchema(opt)),
       };
     case 'ZodArray': {
-      const out: Record<string, unknown> = {
+      // Intentionally omit minItems/maxItems from Gemini responseJsonSchema:
+      // Gemini's grammar compiler multiplies FSM states across nested array bounds
+      // and rejects complex schemas with HTTP 400 "too many states for serving".
+      // Exact array length constraints are still strictly enforced locally via Zod parse().
+      return {
         type: 'array',
         items: zodToJsonSchema(def.type as z.ZodTypeAny),
       };
-      const minLength = def.minLength as { value?: number } | null | undefined;
-      const maxLength = def.maxLength as { value?: number } | null | undefined;
-      if (typeof minLength?.value === 'number') out.minItems = minLength.value;
-      if (typeof maxLength?.value === 'number') out.maxItems = maxLength.value;
-      return out;
     }
     case 'ZodObject': {
       const shapeFn = def.shape as (() => Record<string, z.ZodTypeAny>) | Record<string, z.ZodTypeAny>;

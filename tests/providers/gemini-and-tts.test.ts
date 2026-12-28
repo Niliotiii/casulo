@@ -111,8 +111,6 @@ describe('GeminiProvider', () => {
         estimatedSeconds: { type: 'number' },
         scenes: {
           type: 'array',
-          minItems: 5,
-          maxItems: 7,
           items: {
             type: 'object',
             required: ['index', 'durationSec', 'cameraMotion'],
@@ -126,6 +124,8 @@ describe('GeminiProvider', () => {
         },
       },
     });
+    expect((jsonSchema.properties as Record<string, Record<string, unknown>>).scenes).not.toHaveProperty('minItems');
+    expect((jsonSchema.properties as Record<string, Record<string, unknown>>).scenes).not.toHaveProperty('maxItems');
 
     const generateContent = vi.fn().mockResolvedValue({
       text: JSON.stringify({

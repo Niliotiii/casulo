@@ -53,6 +53,73 @@ export const scriptStoryboardSchema = z.object({
   factCheckNotes: z.array(z.string()).optional(),
 });
 
+// Lean schema sent to Gemini structured outputs to stay well under Gemini's FSM state limit;
+// strict enum & array bounds validation happens locally via scriptStoryboardSchema.parse().
+const llmScenePlanSchema = z.object({
+  index: z.number().int().positive(),
+  durationSec: z.number().positive(),
+  visualPrompt: z.string().min(1),
+  cameraMotion: z.enum(['zoom_in', 'zoom_out', 'pan_left', 'pan_right', 'diagonal_drift']),
+  overlayEmphasis: z.string().optional(),
+  animateWithAi: z.boolean().optional(),
+  motionPrompt: z.string().optional(),
+  pixelScene: z.string().optional(),
+  pixelExpression: z.string().optional(),
+  pixelAction: z.string().optional(),
+});
+
+const llmScriptStoryboardSchema = z.object({
+  titleCard: z.string().min(1).optional(),
+  characterSheet: z.string().min(1).optional(),
+  visualStyle: z.string().optional(),
+  narrationText: z.string().min(1),
+  estimatedSeconds: z.number().positive(),
+  scenes: z.array(llmScenePlanSchema),
+  musicMood: z.enum(['suspense', 'science', 'finance', 'history', 'neutral']),
+  factCheckNotes: z.array(z.string()).optional(),
+});
+
+const PIXEL_SCENE_SET = new Set<string>(PIXEL_SCENE_THEMES);
+const PIXEL_EXPRESSION_SET = new Set<string>(PIXEL_EXPRESSIONS);
+const PIXEL_ACTION_SET = new Set<string>(PIXEL_ACTIONS);
+const VISUAL_STYLE_SET = new Set<string>(VISUAL_STYLES);
+
+function sanitizeStoryboardCandidate(
+  raw: z.infer<typeof llmScriptStoryboardSchema>,
+  fallbackStyle: VisualStyle,
+): Record<string, unknown> {
+  const visualStyle =
+    raw.visualStyle && VISUAL_STYLE_SET.has(raw.visualStyle)
+      ? (raw.visualStyle as VisualStyle)
+      : fallbackStyle;
+
+  return {
+    ...raw,
+    ...(raw.titleCard ? { titleCard: raw.titleCard.trim().slice(0, 60) } : {}),
+    ...(raw.characterSheet ? { characterSheet: raw.characterSheet.trim().slice(0, 240) } : {}),
+    visualStyle,
+    scenes: (raw.scenes ?? []).map((scene) => {
+      const next: Record<string, unknown> = { ...scene };
+      if (scene.pixelScene && PIXEL_SCENE_SET.has(scene.pixelScene)) {
+        next.pixelScene = scene.pixelScene;
+      } else {
+        delete next.pixelScene;
+      }
+      if (scene.pixelExpression && PIXEL_EXPRESSION_SET.has(scene.pixelExpression)) {
+        next.pixelExpression = scene.pixelExpression;
+      } else {
+        delete next.pixelExpression;
+      }
+      if (scene.pixelAction && PIXEL_ACTION_SET.has(scene.pixelAction)) {
+        next.pixelAction = scene.pixelAction;
+      } else {
+        delete next.pixelAction;
+      }
+      return next;
+    }),
+  };
+}
+
 export interface WriteScriptOutput extends ScriptStoryboard {
   scriptPath: string;
   estimatedCostUsd: number;
@@ -277,17 +344,15 @@ export async function writeScriptAndStoryboard(
 
   const rawStoryboard = await deps.gemini.generateStructuredJson({
     prompt,
-    schema: scriptStoryboardSchema,
+    schema: llmScriptStoryboardSchema,
     model: input.llmModel,
     temperature: 0.7,
   });
 
-  // Re-validate explicitly in case provider is mocked or skips schema execution
-  const parsedStoryboard = scriptStoryboardSchema.parse(rawStoryboard);
-  const storyboard: ScriptStoryboard = {
-    ...parsedStoryboard,
-    visualStyle: parsedStoryboard.visualStyle ?? visualStyle,
-  };
+  // Sanitize optional pixel hints and strictly validate bounds/enums locally
+  const storyboard: ScriptStoryboard = scriptStoryboardSchema.parse(
+    sanitizeStoryboardCandidate(rawStoryboard, visualStyle),
+  );
 
   const scriptPath = await deps.store.writeJson(input.runId, 'script.json', storyboard);
   const resolvedLlmModel = input.llmModel ?? deps.gemini.defaultLlmModel ?? 'gemini-3.5-flash-lite';

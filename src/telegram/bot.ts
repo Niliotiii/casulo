@@ -235,7 +235,7 @@ function getHelpText(): string {
   return [
     '📋 Comandos disponíveis:',
     '• /comandos (ou /ajuda, /help) — lista todos os comandos disponíveis',
-    '• /gerar [categoria] [tema/contexto] — gera Short manual (ex.: /gerar ciencia, /gerar E se a Lua sumisse?, /gerar historia: E se Roma não caísse?)',
+    '• /gerar [categoria] [tema/contexto] — gera Short manual (ex.: /gerar ciencia, /gerar Como foram construídas as pirâmides do Egito?, /gerar historia: E se Roma não caísse?)',
     '• /status — mostra fila pendente, falhas, publicados e estado do agendador',
     '• /views (ou /ranking) — ranking de views dos vídeos publicados (maior → menor)',
     '• /custos — resumo de gastos em US$ e R$, câmbio atual e tabela fal.ai',

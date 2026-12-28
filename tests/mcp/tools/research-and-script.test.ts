@@ -159,6 +159,84 @@ describe('research_topic & write_script_and_storyboard', () => {
     }
   });
 
+  it('uses explanatory step-by-step script structure for "Como..." hooks instead of speculative beats', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'casulo-how-'));
+    try {
+      const repo = new CasuloRepository(openDatabase(':memory:'));
+      const store = new ArtifactStore(dir);
+      repo.createRun({
+        id: 'r-how',
+        slotKey: '2026-12-28#1',
+        replacementCount: 0,
+        category: 'historia',
+        topic: 'Como foram construídas as pirâmides do Egito',
+        hookFormula: 'Como realmente foi...',
+      });
+      const gemini = {
+        researchWithSearch: vi.fn().mockResolvedValue({
+          facts: [
+            {
+              claim: 'A Grande Pirâmide de Gizé usou cerca de 2,3 milhões de blocos de pedra',
+              numbersOrDates: '2,3 milhões de blocos, ~2560 a.C.',
+              sourceTitle: 'Britannica',
+              sourceUrl: 'https://britannica.com/pyramids',
+            },
+            {
+              claim: 'Um papiro de Wadi al-Jarf registra o transporte de calcário pelo Nilo',
+              numbersOrDates: '4.500 anos',
+              sourceTitle: 'Smithsonian',
+              sourceUrl: 'https://smithsonianmag.com/pyramids',
+            },
+            {
+              claim: 'Físicos mostraram que molhar a areia reduz pela metade o atrito dos trenós',
+              numbersOrDates: '50% menos atrito',
+              sourceTitle: 'APS Physics',
+              sourceUrl: 'https://physics.aps.org/sand',
+            },
+          ],
+          summary: 'Engenharia e logística da construção das pirâmides.',
+          caveats: [],
+        }),
+        generateStructuredJson: vi.fn().mockResolvedValue({
+          titleCard: 'COMO ERGUERAM ISSO?!',
+          narrationText:
+            'Como foram construídas as pirâmides do Egito sem guindastes modernos? Eles molhavam a areia na frente dos trenós...',
+          estimatedSeconds: 31,
+          scenes: Array.from({ length: 6 }, (_, i) => ({
+            index: i + 1,
+            durationSec: 5,
+            visualPrompt: `2D hand-drawn cartoon animation frame scene ${i + 1}`,
+            cameraMotion: 'zoom_in',
+            animateWithAi: i === 0,
+          })),
+          musicMood: 'history',
+          factCheckNotes: ['2,3 milhões de blocos (Britannica)'],
+        }),
+      };
+
+      const res = await researchTopic(
+        { repo, store, gemini: gemini as never },
+        {
+          runId: 'r-how',
+          category: 'historia',
+          topic: 'Como foram construídas as pirâmides do Egito',
+          angle: 'Engenharia, rampas e trenós na areia molhada',
+        },
+      );
+      await writeScriptAndStoryboard(
+        { repo, store, gemini: gemini as never },
+        { runId: 'r-how', researchPath: res.researchPath, hookFormula: 'Como realmente foi...' },
+      );
+
+      const prompt = gemini.generateStructuredJson.mock.calls[0]?.[0]?.prompt as string;
+      expect(prompt).toContain('EXPLICATIVO');
+      expect(prompt).toContain('Mecanismo passo a passo');
+      expect(prompt).not.toContain('Escada de consequências');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('creates an ad-hoc run row when called standalone and validates 5-7 scenes + revision feedback', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'casulo-ed3-'));
     try {

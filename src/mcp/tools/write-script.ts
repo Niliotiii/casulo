@@ -5,6 +5,7 @@ import type { CasuloRepository } from '../../db/repository.js';
 import type { ArtifactStore } from '../../storage/artifacts.js';
 import type { GeminiProvider } from '../../providers/gemini.js';
 import { estimateCostUsd } from '../../utils/cost.js';
+import { detectCustomTopicFormat, inferHookFormat } from './pick-topic.js';
 
 export const writeScriptInputSchema = z.object({
   runId: z.string().min(1),
@@ -89,6 +90,32 @@ function buildScriptPrompt(params: {
           .join('\n')
       : undefined;
 
+  const isHowFormat =
+    inferHookFormat(params.hookFormula) === 'how' ||
+    detectCustomTopicFormat(params.research.topic) === 'how';
+
+  const narrativeBeats = isHowFormat
+    ? [
+        '- Formato narrativo: EXPLICATIVO ("Como foi feito / Como funciona na prática") — NÃO transforme em hipótese "e se...".',
+        '- Estrutura em 4 batidas rápidas:',
+        '  1. Gancho instantâneo (0–2s): entra direto na pergunta/mistério usando a fórmula de gancho ("Como..."), sem saudações nem introdução.',
+        '  2. Escala do desafio ou quebra de mito (2–10s): fato/número/data impressionante do dossiê que mostra por que aquilo parecia impossível ou desmonta o mito popular.',
+        '  3. Mecanismo passo a passo (10–27s): mostra visualmente COMO realmente foi construído ou funciona na prática (etapa → truque de engenharia/ciência/economia → resultado concreto).',
+        '  4. Virada final (27–35s): detalhe surpreendente de bastidores ou provocação rápida que gera comentários.',
+      ]
+    : [
+        '- Formato narrativo: ESPECULATIVO ("E se...") ancorado em fatos reais.',
+        '- Estrutura em 4 batidas rápidas:',
+        '  1. Gancho instantâneo (0–2s): entra direto na ação usando a fórmula de gancho, sem saudações nem introdução.',
+        '  2. Premissa real (2–10s): fato/número/data concreta do dossiê de pesquisa que prova por que isso importa.',
+        '  3. Escada de consequências (10–27s): efeito dominó visual passo a passo (problema → reação → consequência ainda mais louca).',
+        '  4. Virada final (27–35s): fechamento memorável ou provocação rápida que gera comentários.',
+      ];
+
+  const titleCardExamples = isHowFormat
+    ? '(ex.: "COMO ERGUERAM ISSO?!", "O SEGREDO DAS PIRÂMIDES", "CABOS NO FUNDO DO MAR")'
+    : '(ex.: "SEUS BANCOS FECHARAM?!", "UM TIRO A 4 KM?")';
+
   return [
     'Você é roteirista e diretor de YouTube Shorts virais em Português do Brasil (pt-BR), no estilo dinâmico de canais como Agora Eu Sei Como, MegaBrain e WikiViki Clips.',
     'Escreva um roteiro viciante, visual e hiperconcreto, ancorado EXCLUSIVAMENTE nos fatos verificados abaixo.',
@@ -104,17 +131,13 @@ function buildScriptPrompt(params: {
     revisionSection,
     '',
     'Tom e narrativa obrigatórios:',
-    '- Fale em 2ª PESSOA DIRETA ("Você...") sempre que fizer sentido, colocando o espectador dentro da situação ("Você acorda...", "Você tenta sacar...", "Você ergue...").',
-    '- Frases curtas, rítmicas, faladas e visuais — ZERO tom acadêmico ou enciclopédico. Use ironia leve, contraste surpreendente e causa-e-efeito imediata.',
-    '- Estrutura em 4 batidas rápidas:',
-    '  1. Gancho instantâneo (0–2s): entra direto na ação usando a fórmula de gancho, sem saudações nem introdução.',
-    '  2. Premissa real (2–10s): fato/número/data concreta do dossiê de pesquisa que prova por que isso importa.',
-    '  3. Escada de consequências (10–27s): efeito dominó visual passo a passo (problema → reação → consequência ainda mais louca).',
-    '  4. Virada final (27–35s): fechamento memorável ou provocação rápida que gera comentários.',
+    '- Fale em 2ª PESSOA DIRETA ("Você...") sempre que fizer sentido, colocando o espectador dentro da cena ou do mecanismo ("Você olha para cima...", "Você passa o cartão...", "Você ergue...").',
+    '- Frases curtas, rítmicas, faladas e visuais — ZERO tom acadêmico ou enciclopédico. Use contraste surpreendente, analogias simples e visualizações concretas.',
+    ...narrativeBeats,
     '',
     'Direção de arte e ritmo visual obrigatórios (consistente em TODAS as cenas):',
     '- Duração-alvo da narração: 28 a 36 segundos (~75 a 105 palavras em pt-BR, ritmo rápido ~165–185 palavras/min).',
-    '- titleCard: manchete curtíssima de 2 a 5 palavras em CAIXA ALTA para aparecer no topo nos primeiros 2 segundos (ex.: "SEUS BANCOS FECHARAM?!", "UM TIRO A 4 KM?").',
+    `- titleCard: manchete curtíssima de 2 a 5 palavras em CAIXA ALTA para aparecer no topo nos primeiros 2 segundos ${titleCardExamples}.`,
     '- Storyboard com 6 a 7 cenas bem ritmadas (scenes, numeradas 1..N).',
     '- ESTILO VISUAL FIXO em todo visualPrompt (em inglês para melhor fidelidade do Nano Banana 1K): desenho animado 2D feito à mão por um ilustrador humano — "2D hand-drawn cartoon animation frame, clean uniform black ink outlines, flat solid matte cel colors with simple crisp 2-tone shadows, classic TV 2D animated series aesthetic, clean warm natural daylight palette, uncluttered simple background, vertical 9:16 framing".',
     '- REGRAS RÍGIDAS ANTI-CARA-DE-IA em TODA cena:',

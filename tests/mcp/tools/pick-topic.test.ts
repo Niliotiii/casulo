@@ -1,7 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { openDatabase } from '../../../src/db/schema.js';
 import { CasuloRepository } from '../../../src/db/repository.js';
-import { HOOK_FORMULAS, pickTopic } from '../../../src/mcp/tools/pick-topic.js';
+import {
+  HOOK_FORMULAS,
+  HOW_HOOK_FORMULAS,
+  SPECULATIVE_HOOK_FORMULAS,
+  detectCustomTopicFormat,
+  inferHookFormat,
+  pickTopic,
+} from '../../../src/mcp/tools/pick-topic.js';
 
 describe('pick_topic MCP tool', () => {
   it('has at least 12 hook formulas, balances categories, and never repeats last 5 hooks', async () => {
@@ -139,5 +146,101 @@ describe('pick_topic MCP tool', () => {
       { category: 'historia', customTopic: 'E se a biblioteca de Alexandria não tivesse queimado?' },
     );
     expect(pickedExplicit.category).toBe('historia');
+  });
+
+  it('balances between speculative ("E se...") and explanatory ("Como...") hooks automatically', async () => {
+    expect(HOW_HOOK_FORMULAS.length).toBeGreaterThanOrEqual(6);
+    expect(inferHookFormat('Como...')).toBe('how');
+    expect(inferHookFormat('O segredo de como...')).toBe('how');
+    expect(inferHookFormat('Como a história teria mudado se...')).toBe('speculative');
+    expect(inferHookFormat('E se...')).toBe('speculative');
+    expect(detectCustomTopicFormat('Como foram construídas as pirâmides do Egito?')).toBe('how');
+    expect(detectCustomTopicFormat('E se a Lua desaparecesse?')).toBe('speculative');
+
+    const repo = new CasuloRepository(openDatabase(':memory:'));
+    repo.createRun({
+      id: 'r_spec_1',
+      slotKey: 's_1',
+      replacementCount: 0,
+      category: 'ciencia',
+      topic: 'E se a gravidade mudasse?',
+      hookFormula: SPECULATIVE_HOOK_FORMULAS[0],
+    });
+
+    const geminiHow = {
+      generateStructuredJson: vi.fn().mockResolvedValue({
+        topic: 'Como foram construídas as pirâmides do Egito',
+        hookExample: 'Como os egípcios conseguiram erguer blocos de 2,5 toneladas sem guindastes?',
+        angle: 'Rampas, trenós na areia úmida e logística de trabalhadores',
+        rationale: 'Engenharia antiga verificável',
+      }),
+    };
+
+    const pickedHow = await pickTopic(
+      { repo, gemini: geminiHow as never },
+      { category: 'historia' },
+    );
+    expect(HOW_HOOK_FORMULAS).toContain(pickedHow.hookFormula);
+    const howPrompt = geminiHow.generateStructuredJson.mock.calls[0]?.[0]?.prompt as string;
+    expect(howPrompt).toContain('COMO / EXPLICATIVO');
+    expect(howPrompt).toContain('pirâmides do Egito');
+
+    // Now simulate majority "how" runs so next pick balances back to speculative
+    repo.createRun({
+      id: 'r_how_1',
+      slotKey: 's_2',
+      replacementCount: 0,
+      category: 'historia',
+      topic: 'Como foram construídas as pirâmides do Egito',
+      hookFormula: HOW_HOOK_FORMULAS[0],
+    });
+    repo.createRun({
+      id: 'r_how_2',
+      slotKey: 's_3',
+      replacementCount: 0,
+      category: 'tecnologia',
+      topic: 'Como os cabos submarinos levam internet',
+      hookFormula: HOW_HOOK_FORMULAS[1],
+    });
+
+    const geminiSpec = {
+      generateStructuredJson: vi.fn().mockResolvedValue({
+        topic: 'O fim repentino dos satélites GPS',
+        hookExample: 'O que aconteceria se todos os satélites GPS parassem hoje?',
+        angle: 'Efeito dominó na aviação, bancos e logística',
+        rationale: 'Hipótese contrafactual forte',
+      }),
+    };
+
+    const pickedSpec = await pickTopic(
+      { repo, gemini: geminiSpec as never },
+      { category: 'tecnologia' },
+    );
+    expect(SPECULATIVE_HOOK_FORMULAS).toContain(pickedSpec.hookFormula);
+    const specPrompt = geminiSpec.generateStructuredJson.mock.calls[0]?.[0]?.prompt as string;
+    expect(specPrompt).toContain('E SE / ESPECULATIVO');
+  });
+
+  it('detects "Como..." customTopic and frames it as explanatory without forcing "e se"', async () => {
+    const repo = new CasuloRepository(openDatabase(':memory:'));
+    const gemini = {
+      generateStructuredJson: vi.fn().mockResolvedValue({
+        category: 'historia',
+        topic: 'Como foram construídas as pirâmides do Egito',
+        hookExample: 'Como os egípcios construíram as pirâmides há 4.500 anos?',
+        angle: 'Transporte de blocos em trenós sobre areia molhada, rampas e logística estatal',
+        rationale: 'Tema explicativo solicitado diretamente pelo dono',
+      }),
+    };
+
+    const picked = await pickTopic(
+      { repo, gemini: gemini as never },
+      { customTopic: 'como foram construídas as pirâmides do egito' },
+    );
+    expect(picked.category).toBe('historia');
+    expect(HOW_HOOK_FORMULAS).toContain(picked.hookFormula);
+    const prompt = gemini.generateStructuredJson.mock.calls[0]?.[0]?.prompt as string;
+    expect(prompt).toContain('COMO / EXPLICATIVO');
+    expect(prompt).toContain('NÃO force cenário hipotético');
   });
 });

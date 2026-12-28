@@ -3,7 +3,9 @@ import { CATEGORIES, type Category } from '../../types.js';
 import type { CasuloRepository } from '../../db/repository.js';
 import type { GeminiProvider } from '../../providers/gemini.js';
 
-export const HOOK_FORMULAS = [
+export type HookFormat = 'speculative' | 'how';
+
+export const SPECULATIVE_HOOK_FORMULAS = [
   'E se...',
   'O que aconteceria se...',
   'Imagine um mundo onde...',
@@ -19,6 +21,69 @@ export const HOOK_FORMULAS = [
   'Até onde chegaria o colapso se...',
   'O que ninguém percebe sobre o que aconteceria se...',
 ] as const;
+
+export const HOW_HOOK_FORMULAS = [
+  'Como...',
+  'Como realmente foi...',
+  'Como funciona na prática...',
+  'Como a humanidade conseguiu...',
+  'Como eles fizeram para...',
+  'Como um truque simples permitiu...',
+  'O segredo de como...',
+  'Como realmente funciona por dentro...',
+] as const;
+
+export const HOOK_FORMULAS = [
+  ...SPECULATIVE_HOOK_FORMULAS,
+  ...HOW_HOOK_FORMULAS,
+] as const;
+
+const HOW_HOOK_SET = new Set<string>(HOW_HOOK_FORMULAS);
+const SPECULATIVE_HOOK_SET = new Set<string>(SPECULATIVE_HOOK_FORMULAS);
+
+export function inferHookFormat(hookFormula: string): HookFormat {
+  const trimmed = hookFormula.trim();
+  if (HOW_HOOK_SET.has(trimmed)) {
+    return 'how';
+  }
+  if (SPECULATIVE_HOOK_SET.has(trimmed)) {
+    return 'speculative';
+  }
+  const normalized = normalizeTopic(trimmed);
+  if (
+    /^como\b/.test(normalized) &&
+    !/\b(teria|seria|fosse|aconteceria|mudaria)\b/.test(normalized)
+  ) {
+    return 'how';
+  }
+  if (/\bsegredo de como\b|\bcomo funciona\b|\bcomo foi\b|\bcomo foram\b/.test(normalized)) {
+    return 'how';
+  }
+  return 'speculative';
+}
+
+export function detectCustomTopicFormat(customTopic: string): HookFormat | undefined {
+  const normalized = normalizeTopic(customTopic);
+  if (!normalized) {
+    return undefined;
+  }
+  if (
+    /\be se\b|\bo que aconteceria\b|\bimagine um mundo\b|\bteria mudado\b|\bnao tivesse\b/.test(
+      normalized,
+    )
+  ) {
+    return 'speculative';
+  }
+  if (
+    /^como\b/.test(normalized) ||
+    /\bcomo\s+(foram|foi|funciona|funcionam|surgiu|surgiram|nasceu|nasceram|fizeram|fazem|construiram|fabricam|criaram|conseguiram|e feit[oa]|sao feit[oa]s)\b/.test(
+      normalized,
+    )
+  ) {
+    return 'how';
+  }
+  return undefined;
+}
 
 export const pickTopicInputSchema = z.object({
   category: z.enum(CATEGORIES).optional(),
@@ -141,10 +206,39 @@ function selectBalancedCategory(repo: CasuloRepository): Category {
   return chosen;
 }
 
-function selectHookFormula(repo: CasuloRepository): string {
+function selectBalancedHookFormat(recentHooks: string[]): HookFormat {
+  let speculativeCount = 0;
+  let howCount = 0;
+  for (const hook of recentHooks) {
+    if (inferHookFormat(hook) === 'how') {
+      howCount += 1;
+    } else {
+      speculativeCount += 1;
+    }
+  }
+
+  if (howCount < speculativeCount) {
+    return 'how';
+  }
+  if (speculativeCount < howCount) {
+    return 'speculative';
+  }
+  if (recentHooks.length > 0) {
+    return inferHookFormat(recentHooks[0]!) === 'speculative' ? 'how' : 'speculative';
+  }
+  return 'speculative';
+}
+
+function selectHookFormula(repo: CasuloRepository, preferredFormat?: HookFormat): string {
+  const recentWindow = repo.listRecentHooks(6);
+  const targetFormat = preferredFormat ?? selectBalancedHookFormat(recentWindow);
+  const pool: readonly string[] =
+    targetFormat === 'how' ? HOW_HOOK_FORMULAS : SPECULATIVE_HOOK_FORMULAS;
+
   const blockedHooks = new Set(repo.listRecentHooks(5));
   const fullHistory = repo.listRecentHooks(HOOK_FORMULAS.length * 2);
-  const available = HOOK_FORMULAS.filter((hook) => !blockedHooks.has(hook));
+  const available = pool.filter((hook) => !blockedHooks.has(hook));
+  const candidates = available.length > 0 ? available : pool;
 
   const lastUsedIndex = new Map<string, number>();
   fullHistory.forEach((hook, idx) => {
@@ -154,9 +248,9 @@ function selectHookFormula(repo: CasuloRepository): string {
   });
 
   // Prefer formulas never used recently; otherwise pick the least recently used outside the last 5.
-  let best = available[0] ?? HOOK_FORMULAS[0];
+  let best = candidates[0]!;
   let bestAge = lastUsedIndex.get(best) ?? Number.POSITIVE_INFINITY;
-  for (const candidate of available) {
+  for (const candidate of candidates) {
     const age = lastUsedIndex.get(candidate) ?? Number.POSITIVE_INFINITY;
     if (age > bestAge) {
       best = candidate;
@@ -188,20 +282,38 @@ function buildPickTopicPrompt(
   excludedTopics: string[],
   attempt: number,
 ): string {
+  const format = inferHookFormat(hookFormula);
   const excludedList =
     excludedTopics.length > 0
       ? excludedTopics.map((topic) => `- ${topic}`).join('\n')
       : '- (nenhum tema anterior registrado)';
 
+  const editorialRole =
+    format === 'how'
+      ? 'Você é o editor-chefe de um canal brasileiro de YouTube Shorts explicativos e curiosos ("Como funciona / Como foi feito") baseados em fatos reais.'
+      : 'Você é o editor-chefe de um canal brasileiro de YouTube Shorts especulativos ("E se...") baseados em fatos reais.';
+
+  const topicRule =
+    format === 'how'
+      ? '- Proponha um tema real, concreto, verificável e de alto potencial viral explicando COMO algo impressionante foi construído, criado, resolvido ou funciona na prática (ex.: "Como foram construídas as pirâmides do Egito", "Como os cabos submarinos levam internet entre continentes", "Como o Banco Central cria ou controla dinheiro", "Como o corpo regenera ossos"). Evite transformar o tema em hipótese "e se...".'
+      : '- Proponha um tema real, concreto, verificável e de alto potencial viral para explorar uma hipótese contrafactual ou cenário especulativo ("e se...").';
+
+  const angleRule =
+    format === 'how'
+      ? '- No campo "angle", descreva o mecanismo real, a engenharia ou o processo passo a passo surpreendente que deve guiar a pesquisa web e o roteiro.'
+      : '- No campo "angle", descreva o fato histórico/científico âncora + a cadeia causal do efeito dominó especulativo.';
+
   return [
-    'Você é o editor-chefe de um canal brasileiro de YouTube Shorts especulativos baseados em fatos reais.',
+    editorialRole,
     'Todos os campos devem estar em Português do Brasil (pt-BR).',
     '',
     `Categoria obrigatória: ${category} (${CATEGORY_LABELS_PT[category]}).`,
+    `Formato editorial obrigatório: ${format === 'how' ? 'COMO / EXPLICATIVO (mecanismo, processo real ou bastidores)' : 'E SE / ESPECULATIVO (hipótese contrafactual e efeito dominó)'}.`,
     `Fórmula de gancho obrigatória: "${hookFormula}"`,
     '',
     'Regras:',
-    '- Proponha um tema real, concreto, verificável e de alto potencial viral para explorar uma hipótese contrafactual ou cenário especulativo ("e se...").',
+    topicRule,
+    angleRule,
     '- O campo "hookExample" deve começar ou incorporar naturalmente a fórmula de gancho obrigatória.',
     '- O tema NÃO pode repetir nem ser variação óbvia de nenhum dos temas proibidos abaixo.',
     attempt > 0
@@ -223,6 +335,7 @@ function buildCustomTopicPrompt(
   hookFormula: string,
   explicitCategory?: Category,
 ): string {
+  const format = inferHookFormat(hookFormula);
   const categoryInstruction = explicitCategory
     ? `Categoria obrigatória: ${explicitCategory} (${CATEGORY_LABELS_PT[explicitCategory]}).`
     : [
@@ -230,18 +343,24 @@ function buildCustomTopicPrompt(
         ...CATEGORIES.map((c) => `- ${c}: ${CATEGORY_LABELS_PT[c]}`),
       ].join('\n');
 
+  const angleInstruction =
+    format === 'how'
+      ? '- No campo "angle", descreva o mecanismo real, a engenharia, o processo passo a passo e os bastidores verificáveis que devem guiar a pesquisa web e o roteiro (NÃO force cenário hipotético "e se...").'
+      : '- No campo "angle", descreva o recorte factual + efeito dominó especulativo que deve guiar a pesquisa web e o roteiro.';
+
   return [
-    'Você é o editor-chefe de um canal brasileiro de YouTube Shorts especulativos baseados em fatos reais.',
-    'O dono do canal pediu um TEMA / CONTEXTO ESPECÍFICO abaixo. Respeite fielmente a ideia solicitada, sem trocar de assunto.',
+    'Você é o editor-chefe de um canal brasileiro de YouTube Shorts de curiosidades baseadas em fatos reais (cobrindo tanto hipóteses "E se..." quanto explicações "Como funciona / Como foi feito").',
+    'O dono do canal pediu um TEMA / CONTEXTO ESPECÍFICO abaixo. Respeite fielmente a ideia e o formato solicitados, sem trocar de assunto.',
     'Todos os campos devem estar em Português do Brasil (pt-BR).',
     '',
     `Tema/contexto solicitado pelo dono: "${customTopic}"`,
     categoryInstruction,
+    `Formato editorial: ${format === 'how' ? 'COMO / EXPLICATIVO (processo real, engenharia ou funcionamento)' : 'E SE / ESPECULATIVO (hipótese contrafactual)'}.`,
     `Fórmula de gancho sugerida: "${hookFormula}"`,
     '',
     'Regras:',
     '- Mantenha o assunto exato pedido pelo dono no campo "topic" (pode refinar levemente para ficar claro e pesquisável na web, preservando todo o contexto pedido).',
-    '- No campo "angle", descreva o recorte factual + efeito dominó especulativo que deve guiar a pesquisa web e o roteiro.',
+    angleInstruction,
     '- No campo "hookExample", escreva uma frase de abertura impactante usando a fórmula sugerida ou incorporando naturalmente a pergunta do dono.',
     '',
     'Responda EXCLUSIVAMENTE em JSON válido com os campos:',
@@ -254,9 +373,10 @@ export async function pickTopic(
   rawInput: PickTopicInput = {},
 ): Promise<PickTopicOutput> {
   const input = pickTopicInputSchema.parse(rawInput);
-  const hookFormula = selectHookFormula(deps.repo);
 
   if (input.customTopic) {
+    const detectedFormat = detectCustomTopicFormat(input.customTopic);
+    const hookFormula = selectHookFormula(deps.repo, detectedFormat);
     const candidate = await deps.gemini.generateStructuredJson({
       prompt: buildCustomTopicPrompt(input.customTopic, hookFormula, input.category),
       schema: llmCustomTopicCandidateSchema,
@@ -272,6 +392,8 @@ export async function pickTopic(
       rationale: candidate.rationale.trim(),
     };
   }
+
+  const hookFormula = selectHookFormula(deps.repo);
 
   const category = input.category ?? selectBalancedCategory(deps.repo);
   const excludedTopics = resolveExcludedTopics(deps.repo, input.excludeTopicIds);

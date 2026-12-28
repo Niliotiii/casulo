@@ -580,6 +580,7 @@ describe('MCP production tools (narration, scene visual, render)', () => {
           imagePath: args.previewPngPath,
           theme: 'tech_server' as const,
           expression: 'shocked' as const,
+          action: 'mechanism_gears' as const,
         };
       });
 

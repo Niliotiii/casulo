@@ -25,6 +25,19 @@ export type PixelSceneTheme = (typeof PIXEL_SCENE_THEMES)[number];
 export const PIXEL_EXPRESSIONS = ['curious', 'shocked', 'explaining', 'thinking'] as const;
 export type PixelExpression = (typeof PIXEL_EXPRESSIONS)[number];
 
+export const PIXEL_ACTIONS = [
+  'pressure_stress',
+  'water_tank_test',
+  'domino_collapse',
+  'chart_spike',
+  'mechanism_gears',
+  'signal_beam',
+  'timeline_build',
+  'explosion_shockwave',
+  'zoom_compare',
+] as const;
+export type PixelAction = (typeof PIXEL_ACTIONS)[number];
+
 export type RunStatus =
   | 'PENDING'
   | 'RESEARCHING'
@@ -107,6 +120,7 @@ export interface ScenePlan {
   motionPrompt?: string;
   pixelScene?: PixelSceneTheme;
   pixelExpression?: PixelExpression;
+  pixelAction?: PixelAction;
 }
 
 export interface ScriptStoryboard {

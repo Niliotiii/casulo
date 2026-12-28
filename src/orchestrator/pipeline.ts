@@ -1004,8 +1004,11 @@ export class PipelineOrchestrator {
           ...(overrides.videoModel ? { videoModel: overrides.videoModel } : {}),
           ...(visualStyle ? { visualStyle } : {}),
           ...(runRecord?.category ? { category: runRecord.category } : {}),
+          ...(scene.cameraMotion ? { cameraMotion: scene.cameraMotion } : {}),
+          ...(scene.overlayEmphasis ? { overlayEmphasis: scene.overlayEmphasis } : {}),
           ...(scene.pixelScene ? { pixelScene: scene.pixelScene } : {}),
           ...(scene.pixelExpression ? { pixelExpression: scene.pixelExpression } : {}),
+          ...(scene.pixelAction ? { pixelAction: scene.pixelAction } : {}),
         },
       );
       results.push(output);

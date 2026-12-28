@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { z } from 'zod';
 import {
   CATEGORIES,
+  PIXEL_ACTIONS,
   PIXEL_EXPRESSIONS,
   PIXEL_SCENE_THEMES,
   VISUAL_STYLES,
@@ -38,6 +39,7 @@ export const scenePlanSchema = z.object({
   motionPrompt: z.string().optional(),
   pixelScene: z.enum(PIXEL_SCENE_THEMES).optional(),
   pixelExpression: z.enum(PIXEL_EXPRESSIONS).optional(),
+  pixelAction: z.enum(PIXEL_ACTIONS).optional(),
 });
 
 export const scriptStoryboardSchema = z.object({
@@ -162,11 +164,13 @@ function buildScriptPrompt(params: {
 
   const visualDirection = isPixelStyle
     ? [
-        '- ESTILO VISUAL ATIVO: "8bit_code" (animação 8-bit / pixel art gerada 100% por código).',
-        '- Em TODA cena, preencha obrigatoriamente:',
-        `  * "pixelScene": escolha o cenário mais aderente dentre exatamente: ${PIXEL_SCENE_THEMES.join(', ')}.`,
-        `  * "pixelExpression": escolha a emoção do personagem 8-bit dentre: ${PIXEL_EXPRESSIONS.join(', ')}.`,
-        '  * "visualPrompt": descrição curta em inglês da ação/elementos da cena (usada como referência semântica para ícones e objetos pixel art).',
+        '- ESTILO VISUAL ATIVO: "8bit_code" (animação 8-bit interativa / pixel art gerada 100% por código com HUD retrô, diagramas animados e câmera dinâmica).',
+        '- Em TODA cena, preencha obrigatoriamente e VARIE entre cenas consecutivas:',
+        `  * "pixelScene": cenário de fundo dentre: ${PIXEL_SCENE_THEMES.join(', ')}.`,
+        `  * "pixelAction": animação interativa principal no centro da cena dentre: ${PIXEL_ACTIONS.join(', ')} (NUNCA repita a mesma pixelAction em duas cenas seguidas!).`,
+        `  * "pixelExpression": emoção do personagem 8-bit dentre: ${PIXEL_EXPRESSIONS.join(', ')}.`,
+        '  * "overlayEmphasis": texto MUITO CURTO em CAIXA ALTA (2 a 4 palavras ou um número de impacto, ex.: "27 TONELADAS", "17.468 VÁLVULAS", "SEM TECLADO", "50% MENOS ATRITO") para animar no HUD retrô 8-bit da cena.',
+        '  * "visualPrompt": descrição curta em inglês da ação/elementos da cena.',
         '  * "animateWithAi": false em TODAS as cenas (o motor 8-bit já gera cada cena animada em código).',
       ]
     : [
@@ -221,7 +225,7 @@ function buildScriptPrompt(params: {
     '  "narrationText": string,',
     '  "estimatedSeconds": number,',
     '  "scenes": [',
-    '    { "index": number, "durationSec": number, "visualPrompt": string, "cameraMotion": "zoom_in"|"zoom_out"|"pan_left"|"pan_right"|"diagonal_drift", "overlayEmphasis"?: string, "animateWithAi": boolean, "motionPrompt"?: string, "pixelScene"?: string, "pixelExpression"?: string }',
+    '    { "index": number, "durationSec": number, "visualPrompt": string, "cameraMotion": "zoom_in"|"zoom_out"|"pan_left"|"pan_right"|"diagonal_drift", "overlayEmphasis"?: string, "animateWithAi": boolean, "motionPrompt"?: string, "pixelScene"?: string, "pixelExpression"?: string, "pixelAction"?: string }',
     '  ],',
     '  "musicMood": "suspense"|"science"|"finance"|"history"|"neutral",',
     '  "factCheckNotes": string[]',

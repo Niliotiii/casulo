@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  inferPixelAction,
   inferPixelExpression,
   inferPixelSceneTheme,
   renderPixelArtScene,
@@ -27,6 +28,16 @@ describe('8-bit procedural pixel-art renderer', () => {
     expect(inferPixelExpression('Pilot looks shocked at flashing warning', 2)).toBe('shocked');
     expect(inferPixelExpression('A strange puzzle mystery box', 2)).toBe('thinking');
     expect(inferPixelExpression('Calm opening hook', 1)).toBe('shocked');
+
+    expect(inferPixelAction('Giant digital machine filling room', 1)).toBe('explosion_shockwave');
+    expect(inferPixelAction('Fuselage cracks under pressure at sharp window corners', 2)).toBe(
+      'pressure_stress',
+    );
+    expect(inferPixelAction('Sinking jet fuselage inside huge water tank', 3)).toBe(
+      'water_tank_test',
+    );
+    expect(inferPixelAction('Control panels with zero keyboards', 4)).toBe('zoom_compare');
+    expect(inferPixelAction('Operators plugging cables into 40 panels', 5)).toBe('signal_beam');
   });
 
   it('renders a valid 1080x1920 H.264 MP4 clip and PNG preview purely from code', async () => {
@@ -42,9 +53,12 @@ describe('8-bit procedural pixel-art renderer', () => {
         visualPrompt: 'Airplane jet flying high above clouds with rounded windows',
         category: 'tecnologia',
         sceneIndex: 1,
+        cameraMotion: 'zoom_in',
+        overlayEmphasis: 'JANELAS REDONDAS',
       });
 
       expect(out.theme).toBe('sky_airplane');
+      expect(out.action).toBe('pressure_stress');
       expect(fs.existsSync(mp4Path)).toBe(true);
       expect(fs.existsSync(pngPath)).toBe(true);
       expect(fs.statSync(mp4Path).size).toBeGreaterThan(2_000);

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { z } from 'zod';
 import {
   CATEGORIES,
+  PIXEL_ACTIONS,
   PIXEL_EXPRESSIONS,
   PIXEL_SCENE_THEMES,
   VISUAL_STYLES,
@@ -33,8 +34,11 @@ export const generateSceneVisualInputSchema = z.object({
   durationSec: z.number().positive().optional(),
   visualStyle: z.enum(VISUAL_STYLES).optional(),
   category: z.enum(CATEGORIES).optional(),
+  cameraMotion: z.enum(['zoom_in', 'zoom_out', 'pan_left', 'pan_right', 'diagonal_drift']).optional(),
+  overlayEmphasis: z.string().optional(),
   pixelScene: z.enum(PIXEL_SCENE_THEMES).optional(),
   pixelExpression: z.enum(PIXEL_EXPRESSIONS).optional(),
+  pixelAction: z.enum(PIXEL_ACTIONS).optional(),
 });
 
 export type GenerateSceneVisualInput = z.input<typeof generateSceneVisualInputSchema>;
@@ -99,8 +103,11 @@ export async function generateSceneVisual(
       visualPrompt: input.visualPrompt,
       category: input.category ?? runRecord.category ?? 'ciencia',
       sceneIndex: input.sceneIndex,
+      ...(input.cameraMotion ? { cameraMotion: input.cameraMotion } : {}),
+      ...(input.overlayEmphasis ? { overlayEmphasis: input.overlayEmphasis } : {}),
       ...(input.pixelScene ? { pixelScene: input.pixelScene } : {}),
       ...(input.pixelExpression ? { pixelExpression: input.pixelExpression } : {}),
+      ...(input.pixelAction ? { pixelAction: input.pixelAction } : {}),
     });
     await fs.promises.rm(fgPath, { force: true });
 

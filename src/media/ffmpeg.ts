@@ -366,10 +366,19 @@ export function buildRenderFfmpegArgs(input: RenderShortInput, totalDurationSec:
         `[${mainIdx}:v]${buildZoompanFilter(scene.cameraMotion, clipDur, { isParallaxBg: true })},setsar=1,fps=${FPS},settb=AVTB,format=rgba,trim=duration=${clipDur.toFixed(4)},setpts=PTS-STARTPTS[bg${i}]`,
       );
       filterParts.push(
-        `[${fgIdx}:v]format=rgba,scale=${PARALLAX_FG_WIDTH}:${PARALLAX_FG_HEIGHT}:force_original_aspect_ratio=increase:flags=lanczos,crop=${PARALLAX_FG_WIDTH}:${PARALLAX_FG_HEIGHT},setsar=1,loop=loop=-1:size=1:start=0,fps=${FPS},settb=AVTB,trim=duration=${clipDur.toFixed(4)},setpts=PTS-STARTPTS[fg${i}]`,
+        `[${fgIdx}:v]format=rgba,scale=${PARALLAX_FG_WIDTH}:${PARALLAX_FG_HEIGHT}:force_original_aspect_ratio=increase:flags=lanczos,crop=${PARALLAX_FG_WIDTH}:${PARALLAX_FG_HEIGHT},setsar=1,split=2[fgraw${i}][shraw${i}]`,
       );
       filterParts.push(
-        `[bg${i}][fg${i}]overlay=x='${xExpr}':y='${yExpr}':format=auto:shortest=1,${trimTail}[v${i}]`,
+        `[fgraw${i}]loop=loop=-1:size=1:start=0,fps=${FPS},settb=AVTB,trim=duration=${clipDur.toFixed(4)},setpts=PTS-STARTPTS[fg${i}]`,
+      );
+      filterParts.push(
+        `[shraw${i}]colorchannelmixer=rr=0:gg=0:bb=0:aa=0.38,gblur=sigma=10,loop=loop=-1:size=1:start=0,fps=${FPS},settb=AVTB,trim=duration=${clipDur.toFixed(4)},setpts=PTS-STARTPTS[sh${i}]`,
+      );
+      filterParts.push(
+        `[bg${i}][sh${i}]overlay=x='(${xExpr})+10':y='(${yExpr})+16':format=auto:shortest=1[bgsh${i}]`,
+      );
+      filterParts.push(
+        `[bgsh${i}][fg${i}]overlay=x='${xExpr}':y='${yExpr}':format=auto:shortest=1,eq=contrast=1.04:saturation=1.06:brightness=0.01,${trimTail}[v${i}]`,
       );
     } else if (scene.assetType === 'image') {
       filterParts.push(
@@ -412,7 +421,7 @@ export function buildRenderFfmpegArgs(input: RenderShortInput, totalDurationSec:
     }
   }
 
-  const postVideoFilters = ['vignette=angle=PI/5'];
+  const postVideoFilters = ['eq=contrast=1.03:saturation=1.05:brightness=0.005', 'vignette=angle=PI/5'];
   if (input.assPath) {
     postVideoFilters.push(`ass=filename=${escapeAssFilterPath(input.assPath)}`);
   }

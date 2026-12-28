@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { CATEGORIES, type Category } from '../../types.js';
+import {
+  CATEGORIES,
+  type Category,
+  type VisualStyle,
+  type VisualStyleMode,
+} from '../../types.js';
 import type { CasuloRepository } from '../../db/repository.js';
 import type { GeminiProvider } from '../../providers/gemini.js';
 
@@ -31,6 +36,9 @@ export const HOW_HOOK_FORMULAS = [
   'Como um truque simples permitiu...',
   'O segredo de como...',
   'Como realmente funciona por dentro...',
+  'Por que...',
+  'Por que quase ninguém sabe como...',
+  'O detalhe oculto de por que...',
 ] as const;
 
 export const HOOK_FORMULAS = [
@@ -51,12 +59,16 @@ export function inferHookFormat(hookFormula: string): HookFormat {
   }
   const normalized = normalizeTopic(trimmed);
   if (
-    /^como\b/.test(normalized) &&
-    !/\b(teria|seria|fosse|aconteceria|mudaria)\b/.test(normalized)
+    /^(como|por que)\b/.test(normalized) &&
+    !/\b(teria|seria|fosse|aconteceria|mudaria|bastaria)\b/.test(normalized)
   ) {
     return 'how';
   }
-  if (/\bsegredo de como\b|\bcomo funciona\b|\bcomo foi\b|\bcomo foram\b/.test(normalized)) {
+  if (
+    /\bsegredo de como\b|\bdetalhe oculto\b|\bcomo funciona\b|\bcomo foi\b|\bcomo foram\b/.test(
+      normalized,
+    )
+  ) {
     return 'how';
   }
   return 'speculative';
@@ -75,7 +87,7 @@ export function detectCustomTopicFormat(customTopic: string): HookFormat | undef
     return 'speculative';
   }
   if (
-    /^como\b/.test(normalized) ||
+    /^(como|por que|porque)\b/.test(normalized) ||
     /\bcomo\s+(foram|foi|funciona|funcionam|surgiu|surgiram|nasceu|nasceram|fizeram|fazem|construiram|fabricam|criaram|conseguiram|e feit[oa]|sao feit[oa]s)\b/.test(
       normalized,
     )
@@ -83,6 +95,54 @@ export function detectCustomTopicFormat(customTopic: string): HookFormat | undef
     return 'how';
   }
   return undefined;
+}
+
+export function selectVisualStyleForContent(params: {
+  mode: VisualStyleMode;
+  recentStyles: VisualStyle[];
+  category: Category;
+  hookFormula: string;
+  explicitStyle?: VisualStyle;
+}): VisualStyle {
+  if (params.explicitStyle) {
+    return params.explicitStyle;
+  }
+  if (params.mode === '2d_cartoon' || params.mode === '8bit_code') {
+    return params.mode;
+  }
+
+  // Never allow more than 2 consecutive runs with the same style
+  const recent = params.recentStyles;
+  if (recent.length >= 2 && recent[0] === recent[1]) {
+    return recent[0] === '8bit_code' ? '2d_cartoon' : '8bit_code';
+  }
+
+  const window = recent.slice(0, 6);
+  let count8bit = 0;
+  let count2d = 0;
+  for (const s of window) {
+    if (s === '8bit_code') count8bit += 1;
+    else count2d += 1;
+  }
+
+  if (count8bit < count2d) {
+    return '8bit_code';
+  }
+  if (count2d < count8bit) {
+    return '2d_cartoon';
+  }
+
+  // When balanced, use content affinity (tech/science/how-it-works lean 8-bit; narrative history/finance lean 2D),
+  // while still avoiding repeating the immediately preceding style if possible.
+  if (recent.length > 0) {
+    return recent[0] === '8bit_code' ? '2d_cartoon' : '8bit_code';
+  }
+
+  const isHow = inferHookFormat(params.hookFormula) === 'how';
+  if (params.category === 'tecnologia' || (params.category === 'ciencia' && isHow)) {
+    return '8bit_code';
+  }
+  return '2d_cartoon';
 }
 
 export const pickTopicInputSchema = z.object({
@@ -290,13 +350,13 @@ function buildPickTopicPrompt(
 
   const editorialRole =
     format === 'how'
-      ? 'Você é o editor-chefe de um canal brasileiro de YouTube Shorts explicativos e curiosos ("Como funciona / Como foi feito") baseados em fatos reais.'
+      ? 'Você é o editor-chefe de um canal brasileiro de YouTube Shorts educacionais e evergreen ("Como funciona / Como foi feito / Por que é assim") baseados em fatos reais.'
       : 'Você é o editor-chefe de um canal brasileiro de YouTube Shorts especulativos ("E se...") baseados em fatos reais.';
 
   const topicRule =
     format === 'how'
-      ? '- Proponha um tema real, concreto, verificável e de alto potencial viral explicando COMO algo impressionante foi construído, criado, resolvido ou funciona na prática (ex.: "Como foram construídas as pirâmides do Egito", "Como os cabos submarinos levam internet entre continentes", "Como o Banco Central cria ou controla dinheiro", "Como o corpo regenera ossos"). Evite transformar o tema em hipótese "e se...".'
-      : '- Proponha um tema real, concreto, verificável e de alto potencial viral para explorar uma hipótese contrafactual ou cenário especulativo ("e se...").';
+      ? '- Proponha um tema real, concreto, verificável e 100% EVERGREEN (atemporal, não dependente de notícia passageira) explicando COMO algo impressionante foi construído, criado, resolvido ou POR QUE um objeto/fenômeno do dia a dia funciona ou tem esse formato (ex.: "Por que janelas de avião são arredondadas", "Como foram construídas as pirâmides do Egito", "Como os cabos submarinos levam internet entre continentes", "Como o cartão de crédito aprova uma compra em 2 segundos", "Como um relógio resolveu o maior problema da navegação marítima"). Prefira casos reais, experimentos científicos ou histórias de engenharia com reviravolta. Evite transformar em hipótese "e se...".'
+      : '- Proponha um tema real, concreto, verificável e atemporal (evergreen) de alto potencial viral para explorar uma hipótese contrafactual ou cenário especulativo ("e se...").';
 
   const angleRule =
     format === 'how'

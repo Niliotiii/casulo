@@ -21,6 +21,7 @@ import {
   type Category,
   type ResearchDossier,
   type ScriptStoryboard,
+  type VisualStyle,
 } from '../types.js';
 
 const TELEGRAM_MESSAGE_LIMIT = 4096;
@@ -100,27 +101,96 @@ function normalizeCategoryArg(raw: string): Category | null {
   return normalized as Category;
 }
 
-function parseGerarArgs(raw: string): { category?: Category; customTopic?: string } {
-  const trimmed = raw.trim();
-  if (!trimmed) {
+function parseStyleToken(token: string): VisualStyle | null {
+  const norm = token.trim().toLowerCase();
+  if (norm === '8bit' || norm === '8-bit' || norm === 'pixel' || norm === '8bit_code') {
+    return '8bit_code';
+  }
+  if (norm === '2d' || norm === 'cartoon' || norm === '2d_cartoon') {
+    return '2d_cartoon';
+  }
+  return null;
+}
+
+function parseDurationToken(token: string): number | null {
+  const norm = token.trim().toLowerCase();
+  if (norm === '30s') return 32;
+  if (norm === '60s') return 60;
+  return null;
+}
+
+function parseGerarArgs(raw: string): {
+  category?: Category;
+  customTopic?: string;
+  visualStyle?: VisualStyle;
+  targetDurationSec?: number;
+} {
+  let remaining = raw.trim();
+  if (!remaining) {
     return {};
   }
 
-  const exactCategory = normalizeCategoryArg(trimmed);
-  if (exactCategory) {
-    return { category: exactCategory };
-  }
+  let category: Category | undefined;
+  let visualStyle: VisualStyle | undefined;
+  let targetDurationSec: number | undefined;
 
-  const match = /^([^\s:–—-]+)(?:[\s:–—-]+([\s\S]+))?$/.exec(trimmed);
-  if (match && match[1]) {
-    const leadingCategory = normalizeCategoryArg(match[1]);
-    if (leadingCategory) {
-      const rest = match[2]?.trim();
-      return rest ? { category: leadingCategory, customTopic: rest } : { category: leadingCategory };
+  // Peel up to 3 leading modifier tokens (category, visual style, duration) in any order
+  for (let i = 0; i < 3 && remaining; i += 1) {
+    const match = /^([^\s:–—-]+)(?:[\s:–—-]+([\s\S]+))?$/.exec(remaining);
+    if (!match || !match[1]) {
+      break;
     }
+    const token = match[1];
+    const rest = match[2]?.trim() ?? '';
+
+    const maybeCat = !category ? normalizeCategoryArg(token) : null;
+    if (maybeCat) {
+      category = maybeCat;
+      remaining = rest;
+      continue;
+    }
+    const maybeStyle = !visualStyle ? parseStyleToken(token) : null;
+    if (maybeStyle) {
+      visualStyle = maybeStyle;
+      remaining = rest;
+      continue;
+    }
+    const maybeDur = targetDurationSec === undefined ? parseDurationToken(token) : null;
+    if (maybeDur !== null) {
+      targetDurationSec = maybeDur;
+      remaining = rest;
+      continue;
+    }
+    break;
   }
 
-  return { customTopic: trimmed };
+  return {
+    ...(category ? { category } : {}),
+    ...(remaining ? { customTopic: remaining } : {}),
+    ...(visualStyle ? { visualStyle } : {}),
+    ...(targetDurationSec !== undefined ? { targetDurationSec } : {}),
+  };
+}
+
+function buildCrossPlatformRepostBlock(params: {
+  title: string;
+  category: Category;
+  topic: string;
+}): string {
+  const categoryTag: Record<Category, string> = {
+    financas: '#financas #economia',
+    tecnologia: '#tecnologia #inovacao',
+    ciencia: '#ciencia #curiosidades',
+    historia: '#historia #curiosidades',
+  };
+  const caption = `${params.title.replace(/#shorts\b/gi, '').trim()}\n\nVocê sabia disso? Comenta aqui 👇\n${categoryTag[params.category]} #fatos #aprenda #efeitoborboleta #reels #tiktok`;
+  return [
+    '📲 Kit pronto para repost (TikTok / Instagram Reels / Facebook):',
+    '────────────────────',
+    caption,
+    '────────────────────',
+    '(Reaproveite o mesmo MP4 enviado acima — 1 vídeo, 4 plataformas!)',
+  ].join('\n');
 }
 
 async function tryReadJson<T>(
@@ -221,12 +291,13 @@ function buildApprovalSummaryHtml(params: {
 
 export const TELEGRAM_BOT_COMMANDS = [
   { command: 'comandos', description: 'Lista todos os comandos disponíveis' },
-  { command: 'gerar', description: 'Gera Short agora (opcional: categoria e/ou tema)' },
+  { command: 'gerar', description: 'Gera Short agora (categoria, 8bit/2d, 30s/60s, tema)' },
   { command: 'fila', description: 'Enfileira tema para o próximo agendamento' },
   { command: 'status', description: 'Fila pendente, publicados, falhas e agendador' },
   { command: 'views', description: 'Ranking de views dos vídeos (maior para menor)' },
+  { command: 'estrategia', description: 'Lote de 10 vídeos e desempenho por estilo/formato' },
   { command: 'custos', description: 'Resumo de custos em US$ e R$ e câmbio' },
-  { command: 'config', description: 'Modelos ativos, 2.5D, cron e limites' },
+  { command: 'config', description: 'Modelos ativos, estilo, duração, cron e limites' },
   { command: 'pausar', description: 'Pausa os agendamentos automáticos' },
   { command: 'retomar', description: 'Retoma os agendamentos automáticos' },
   { command: 'ajuda', description: 'Exibe a ajuda e o guia de revisão' },
@@ -236,12 +307,13 @@ function getHelpText(): string {
   return [
     '📋 Comandos disponíveis:',
     '• /comandos (ou /ajuda, /help) — lista todos os comandos disponíveis',
-    '• /gerar [categoria] [tema/contexto] — gera Short agora (ex.: /gerar ciencia, /gerar Como foram construídas as pirâmides do Egito?, /gerar historia: E se Roma não caísse?)',
+    '• /gerar [8bit|2d] [30s|60s] [categoria] [tema] — gera Short agora (ex.: /gerar 8bit Como funcionam cabos submarinos?, /gerar historia: E se Roma não caísse?)',
     '• /fila [categoria] <tema/contexto> — coloca um tema na fila para o próximo agendamento (use /fila para ver, /fila remover <id> ou /fila limpar)',
     '• /status — mostra fila de temas, pendentes, falhas, publicados e agendador',
     '• /views (ou /ranking) — ranking de views dos vídeos publicados (maior → menor)',
+    '• /estrategia — progresso do lote de 10 vídeos e média de views por estilo (2D vs 8-bit), formato e categoria',
     '• /custos — resumo de gastos em US$ e R$, câmbio atual e tabela fal.ai',
-    '• /config — exibe modelos padrão, 2.5D, 2 estágios, horários cron e limites',
+    '• /config — exibe modelos padrão, estilo visual, duração-alvo, 2.5D, cron e limites',
     '• /pausar — pausa os agendamentos automáticos',
     '• /retomar — retoma os agendamentos automáticos',
     '',
@@ -280,21 +352,29 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
 
   bot.command('gerar', async (ctx) => {
     const rawArg = typeof ctx.match === 'string' ? ctx.match.trim() : '';
-    const { category, customTopic } = parseGerarArgs(rawArg);
+    const { category, customTopic, visualStyle, targetDurationSec } = parseGerarArgs(rawArg);
 
-    const statusMsg =
-      category && customTopic
-        ? `⏳ Gerando novo Short (${category}) sobre: "${truncateText(customTopic, 140)}"...`
-        : customTopic
-          ? `⏳ Gerando novo Short sobre: "${truncateText(customTopic, 140)}"...`
-          : category
-            ? `⏳ Gerando novo Short na categoria "${category}"...`
-            : '⏳ Gerando novo Short...';
+    const tags = [
+      category,
+      visualStyle === '8bit_code' ? '8-bit' : visualStyle === '2d_cartoon' ? '2D' : undefined,
+      targetDurationSec ? `~${targetDurationSec}s` : undefined,
+    ].filter((x): x is string => Boolean(x));
+    const tagStr = tags.length > 0 ? ` (${tags.join(', ')})` : '';
+
+    const statusMsg = customTopic
+      ? `⏳ Gerando novo Short${tagStr} sobre: "${truncateText(customTopic, 140)}"...`
+      : `⏳ Gerando novo Short${tagStr}...`;
 
     await ctx.reply(statusMsg);
 
     try {
-      const run = await orchestrator.startManualRun(category, customTopic);
+      const hasOpts = visualStyle !== undefined || targetDurationSec !== undefined;
+      const run = hasOpts
+        ? await orchestrator.startManualRun(category, customTopic, {
+            visualStyle,
+            targetDurationSec,
+          })
+        : await orchestrator.startManualRun(category, customTopic);
       if (run.status !== 'AWAITING_APPROVAL') {
         await ctx.reply(
           `✅ Geração manual concluída: #${run.id} (${run.category}) — status: ${run.status}.`,
@@ -464,6 +544,51 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
     });
   });
 
+  bot.command(['estrategia', 'lote'], async (ctx) => {
+    if (syncYouTubeStats) {
+      try {
+        await syncYouTubeStats();
+      } catch {
+        // Fall back silently to latest cached YouTube stats
+      }
+    }
+
+    const summary = repo.getChannelStrategySummary(10);
+    const fmt = (n: number): string => new Intl.NumberFormat('pt-BR').format(n);
+    const formatGroup = (rows: typeof summary.byStyle): string[] => {
+      if (rows.length === 0) return ['• (sem vídeos publicados ainda)'];
+      return rows.map((row) => {
+        const avgStr =
+          row.avgViews !== null ? `média ${fmt(row.avgViews)} views` : 'sem sync ainda';
+        return `• ${row.label}: ${row.videoCount} vídeo${row.videoCount > 1 ? 's' : ''} — ${avgStr}`;
+      });
+    };
+
+    const batchLine =
+      summary.totalPublished > 0 && summary.currentBatchProgress === 0
+        ? `Lote #${summary.currentBatchNumber - 1} completo (${summary.batchSize}/${summary.batchSize} vídeos)! Hora de revisar os campeões abaixo.`
+        : `Lote #${summary.currentBatchNumber}: ${summary.currentBatchProgress}/${summary.batchSize} vídeos (faltam ${summary.remainingInBatch} para avaliar o lote).`;
+
+    const lines = [
+      '🧭 Estratégia do Canal (avaliação a cada 10 vídeos)',
+      `📦 ${batchLine}`,
+      `Publicados totais: ${summary.totalPublished}`,
+      '',
+      '🎨 Desempenho por estilo visual:',
+      ...formatGroup(summary.byStyle),
+      '',
+      '🪝 Desempenho por formato:',
+      ...formatGroup(summary.byFormat),
+      '',
+      '📂 Desempenho por categoria:',
+      ...formatGroup(summary.byCategory),
+      '',
+      '💡 Regra prática: julgue o canal por lotes de 10 vídeos e reposte o mesmo MP4 no TikTok, Instagram Reels e Facebook.',
+    ];
+
+    await ctx.reply(lines.join('\n'));
+  });
+
   bot.command('custos', async (ctx) => {
     const summary = repo.getCostSummary();
     const snap = getActivePricingSnapshot();
@@ -501,6 +626,8 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
       `TTS padrão: ${config.defaultTtsModel} (${config.defaultTtsVoice})`,
       `Cron: ${config.cronSchedules.join(', ')}`,
       `Timezone: ${config.timezone}`,
+      `Duração-alvo: ${config.shortDurationMode ?? '60s'} (re-hooks a cada ~10s)`,
+      `Estilo visual: ${config.visualStyleMode ?? 'auto'} (2D Cartoon ↔ 8-bit Código)`,
       `Limite de pendentes: ${config.maxPendingApprovals}`,
       `Limite de substituições por slot: ${config.maxAutoReplacementsPerSlot}`,
       `Retenção de artefatos: ${config.retentionDays} dias`,
@@ -548,6 +675,12 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
       try {
         const result = await orchestrator.approveAndPublishRun(runId);
         const published = repo.getPublishedByRunId(runId);
+        const repostBlock = buildCrossPlatformRepostBlock({
+          title: published?.title ?? result.topic ?? runId,
+          category: result.category,
+          topic: result.topic ?? runId,
+        });
+
         if (result.status === 'UPLOADED_PRIVATE') {
           const studioUrl = published?.youtubeVideoId
             ? `https://studio.youtube.com/video/${published.youtubeVideoId}/edit`
@@ -557,13 +690,15 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
               `🔒 Short #${runId} enviado com status UPLOADED_PRIVATE.`,
               'Enquanto o app OAuth do YouTube estiver sem auditoria pública, o vídeo entra como privado.',
               `Abrir no YouTube Studio para publicar com 1 toque: ${studioUrl}`,
+              '',
+              repostBlock,
             ].join('\n'),
           );
           return;
         }
 
         const youtubeUrl = published?.youtubeUrl ?? '(URL não encontrada)';
-        await ctx.reply(`✅ Short #${runId} publicado no YouTube!\n${youtubeUrl}`);
+        await ctx.reply(`✅ Short #${runId} publicado no YouTube!\n${youtubeUrl}\n\n${repostBlock}`);
       } catch (err) {
         if (wasOwnerNotified(err)) {
           return;
@@ -740,7 +875,11 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
       run.overridesJson?.musicTrackId ||
       'bed procedural + SFX';
     const llmModel = run.overridesJson?.llmModel ?? config.defaultLlmModel;
-    const imageModel = run.overridesJson?.imageModel ?? config.defaultImageModel;
+    const isPixelCode =
+      run.overridesJson?.visualStyle === '8bit_code' || script?.visualStyle === '8bit_code';
+    const imageModel = isPixelCode
+      ? '8-bit Procedural (Código — R$ 0,00)'
+      : (run.overridesJson?.imageModel ?? config.defaultImageModel);
     const ttsLabel = `${run.overridesJson?.ttsProvider ?? 'gemini'} (${run.overridesJson?.ttsVoice ?? config.defaultTtsVoice})`;
     const aiClipCount = (script?.scenes ?? []).filter((scene) =>
       store.exists(store.getScenePath(runId, scene.index, 'mp4')),
@@ -750,8 +889,9 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
         !store.exists(store.getScenePath(runId, scene.index, 'mp4')) &&
         store.exists(store.getSceneForegroundPath(runId, scene.index)),
     ).length;
-    const videoLabel =
-      aiClipCount > 0
+    const videoLabel = isPixelCode
+      ? `8-bit Procedural (${aiClipCount} cenas animadas por código — R$ 0,00)`
+      : aiClipCount > 0
         ? `${run.overridesJson?.videoModel ?? config.falVideoModel} (${aiClipCount} cena${aiClipCount > 1 ? 's' : ''} IA${fgCutoutCount > 0 ? ` + ${fgCutoutCount} paralaxe 2.5D` : ' + 2.5D'})`
         : fgCutoutCount > 0
           ? `Animação 2.5D (${fgCutoutCount} cena${fgCutoutCount > 1 ? 's' : ''} paralaxe + SFX)`
@@ -784,7 +924,10 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
     });
 
     const canAnimateHookStage1 =
-      aiClipCount === 0 && Boolean(config.falApiKey) && Boolean(orchestrator.animateHookAndResubmit);
+      !isPixelCode &&
+      aiClipCount === 0 &&
+      Boolean(config.falApiKey) &&
+      Boolean(orchestrator.animateHookAndResubmit);
     const keyboard = new InlineKeyboard();
     if (canAnimateHookStage1) {
       const hookModel = run.overridesJson?.videoModel ?? config.falVideoModel;

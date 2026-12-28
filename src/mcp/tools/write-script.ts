@@ -1,6 +1,14 @@
 import fs from 'node:fs';
 import { z } from 'zod';
-import { CATEGORIES, type ResearchDossier, type ScriptStoryboard } from '../../types.js';
+import {
+  CATEGORIES,
+  PIXEL_EXPRESSIONS,
+  PIXEL_SCENE_THEMES,
+  VISUAL_STYLES,
+  type ResearchDossier,
+  type ScriptStoryboard,
+  type VisualStyle,
+} from '../../types.js';
 import type { CasuloRepository } from '../../db/repository.js';
 import type { ArtifactStore } from '../../storage/artifacts.js';
 import type { GeminiProvider } from '../../providers/gemini.js';
@@ -14,6 +22,8 @@ export const writeScriptInputSchema = z.object({
   feedback: z.string().optional(),
   previousScriptPath: z.string().optional(),
   llmModel: z.string().optional(),
+  targetDurationSec: z.number().min(25).max(75).optional(),
+  visualStyle: z.enum(VISUAL_STYLES).optional(),
 });
 
 export type WriteScriptInput = z.infer<typeof writeScriptInputSchema>;
@@ -26,14 +36,17 @@ export const scenePlanSchema = z.object({
   overlayEmphasis: z.string().optional(),
   animateWithAi: z.boolean().optional(),
   motionPrompt: z.string().optional(),
+  pixelScene: z.enum(PIXEL_SCENE_THEMES).optional(),
+  pixelExpression: z.enum(PIXEL_EXPRESSIONS).optional(),
 });
 
 export const scriptStoryboardSchema = z.object({
   titleCard: z.string().min(1).max(60).optional(),
   characterSheet: z.string().min(1).max(240).optional(),
+  visualStyle: z.enum(VISUAL_STYLES).optional(),
   narrationText: z.string().min(1),
   estimatedSeconds: z.number().positive(),
-  scenes: z.array(scenePlanSchema).min(5).max(10),
+  scenes: z.array(scenePlanSchema).min(5).max(12),
   musicMood: z.enum(['suspense', 'science', 'finance', 'history', 'neutral']),
   factCheckNotes: z.array(z.string()).optional(),
 });
@@ -71,6 +84,8 @@ function buildScriptPrompt(params: {
   hookFormula: string;
   feedback?: string;
   previousScriptRaw?: string;
+  targetDurationSec: number;
+  visualStyle: VisualStyle;
 }): string {
   const factsText = params.research.facts
     .map(
@@ -94,27 +109,80 @@ function buildScriptPrompt(params: {
   const isHowFormat =
     inferHookFormat(params.hookFormula) === 'how' ||
     detectCustomTopicFormat(params.research.topic) === 'how';
+  const isLongShort = params.targetDurationSec >= 45;
+  const isPixelStyle = params.visualStyle === '8bit_code';
 
   const narrativeBeats = isHowFormat
+    ? isLongShort
+      ? [
+          '- Formato narrativo: EXPLICATIVO ("Como foi feito / Como funciona / Por que é assim") — NÃO transforme em hipótese "e se...".',
+          '- Estrutura em 5 batidas com RE-HOOKS A CADA ~10 SEGUNDOS (retém até o segundo 60):',
+          '  1. Gancho instantâneo (0–3s): entra direto na pergunta/mistério usando a fórmula de gancho, sem saudações.',
+          '  2. Escala do desafio ou quebra de mito (3–13s): número/data impressionante do dossiê + 1º RE-HOOK abrindo uma dúvida nova ("Mas o verdadeiro problema não era esse...").',
+          '  3. Mecanismo passo a passo — parte 1 (13–28s): como o processo/engenharia começa na prática + 2º RE-HOOK ("Só que aí apareceu um detalhe que ninguém esperava...").',
+          '  4. Reviravolta técnica ou solução genial (28–45s): o truque real de ciência/engenharia/economia que resolveu tudo + 3º RE-HOOK ("E o mais louco vem no final...").',
+          '  5. Revelação final (45–60s): consequência surpreendente nos dias de hoje ou provocação rápida que gera comentários.',
+        ]
+      : [
+          '- Formato narrativo: EXPLICATIVO ("Como foi feito / Como funciona / Por que é assim") — NÃO transforme em hipótese "e se...".',
+          '- Estrutura em 4 batidas rápidas com RE-HOOKS A CADA ~10 SEGUNDOS:',
+          '  1. Gancho instantâneo (0–2s): entra direto na pergunta/mistério usando a fórmula de gancho ("Como..."/"Por que..."), sem saudações nem introdução.',
+          '  2. Escala do desafio ou quebra de mito (2–10s): fato/número/data impressionante do dossiê + RE-HOOK ("Só que o segredo não era força bruta...").',
+          '  3. Mecanismo passo a passo (10–25s): mostra visualmente COMO realmente foi construído ou funciona na prática + RE-HOOK antes da virada.',
+          '  4. Virada final (25–35s): detalhe surpreendente de bastidores ou provocação rápida que gera comentários.',
+        ]
+    : isLongShort
+      ? [
+          '- Formato narrativo: ESPECULATIVO ("E se...") ancorado em fatos reais.',
+          '- Estrutura em 5 batidas com RE-HOOKS A CADA ~10 SEGUNDOS (retém até o segundo 60):',
+          '  1. Gancho instantâneo (0–3s): entra direto na ação usando a fórmula de gancho, sem saudações.',
+          '  2. Premissa real (3–13s): fato/número/data concreta do dossiê + 1º RE-HOOK ("No começo parece até bom — mas não dura...").',
+          '  3. Primeira onda de consequências (13–28s): reação imediata nas primeiras horas/dias + 2º RE-HOOK ("E o que realmente vira o jogo não é o óbvio...").',
+          '  4. Escalada crítica (28–45s): efeito dominó ainda mais surpreendente baseado em mecanismos reais + 3º RE-HOOK ("Até que chega o ponto sem volta...").',
+          '  5. Virada final (45–60s): fechamento memorável ou provocação rápida que gera comentários.',
+        ]
+      : [
+          '- Formato narrativo: ESPECULATIVO ("E se...") ancorado em fatos reais.',
+          '- Estrutura em 4 batidas rápidas com RE-HOOKS A CADA ~10 SEGUNDOS:',
+          '  1. Gancho instantâneo (0–2s): entra direto na ação usando a fórmula de gancho, sem saudações nem introdução.',
+          '  2. Premissa real (2–10s): fato/número/data concreta do dossiê + RE-HOOK ("E aí o efeito dominó começa...").',
+          '  3. Escada de consequências (10–25s): efeito dominó visual passo a passo + RE-HOOK antes do desfecho.',
+          '  4. Virada final (25–35s): fechamento memorável ou provocação rápida que gera comentários.',
+        ];
+
+  const durationGuidance = isLongShort
     ? [
-        '- Formato narrativo: EXPLICATIVO ("Como foi feito / Como funciona na prática") — NÃO transforme em hipótese "e se...".',
-        '- Estrutura em 4 batidas rápidas:',
-        '  1. Gancho instantâneo (0–2s): entra direto na pergunta/mistério usando a fórmula de gancho ("Como..."), sem saudações nem introdução.',
-        '  2. Escala do desafio ou quebra de mito (2–10s): fato/número/data impressionante do dossiê que mostra por que aquilo parecia impossível ou desmonta o mito popular.',
-        '  3. Mecanismo passo a passo (10–27s): mostra visualmente COMO realmente foi construído ou funciona na prática (etapa → truque de engenharia/ciência/economia → resultado concreto).',
-        '  4. Virada final (27–35s): detalhe surpreendente de bastidores ou provocação rápida que gera comentários.',
+        '- Duração-alvo da narração: 55 a 62 segundos (~145 a 175 palavras em pt-BR, ritmo dinâmico ~165–180 palavras/min) — otimizado para retenção em Shorts de 1 minuto.',
+        '- Storyboard com 8 a 10 cenas bem ritmadas (scenes, numeradas 1..N, durationSec entre 5.0 e 7.0 para cada cena).',
       ]
     : [
-        '- Formato narrativo: ESPECULATIVO ("E se...") ancorado em fatos reais.',
-        '- Estrutura em 4 batidas rápidas:',
-        '  1. Gancho instantâneo (0–2s): entra direto na ação usando a fórmula de gancho, sem saudações nem introdução.',
-        '  2. Premissa real (2–10s): fato/número/data concreta do dossiê de pesquisa que prova por que isso importa.',
-        '  3. Escada de consequências (10–27s): efeito dominó visual passo a passo (problema → reação → consequência ainda mais louca).',
-        '  4. Virada final (27–35s): fechamento memorável ou provocação rápida que gera comentários.',
+        '- Duração-alvo da narração: 28 a 36 segundos (~75 a 105 palavras em pt-BR, ritmo rápido ~165–185 palavras/min).',
+        '- Storyboard com 6 a 7 cenas bem ritmadas (scenes, numeradas 1..N).',
+      ];
+
+  const visualDirection = isPixelStyle
+    ? [
+        '- ESTILO VISUAL ATIVO: "8bit_code" (animação 8-bit / pixel art gerada 100% por código).',
+        '- Em TODA cena, preencha obrigatoriamente:',
+        `  * "pixelScene": escolha o cenário mais aderente dentre exatamente: ${PIXEL_SCENE_THEMES.join(', ')}.`,
+        `  * "pixelExpression": escolha a emoção do personagem 8-bit dentre: ${PIXEL_EXPRESSIONS.join(', ')}.`,
+        '  * "visualPrompt": descrição curta em inglês da ação/elementos da cena (usada como referência semântica para ícones e objetos pixel art).',
+        '  * "animateWithAi": false em TODAS as cenas (o motor 8-bit já gera cada cena animada em código).',
+      ]
+    : [
+        '- ESTILO VISUAL FIXO em todo visualPrompt (em inglês para melhor fidelidade do Nano Banana 1K): desenho animado 2D feito à mão por um ilustrador humano — "2D hand-drawn cartoon animation frame, clean uniform black ink outlines, flat solid matte cel colors with simple crisp 2-tone shadows, subtle crisp 2D rim light separating subject from background, rich cohesive vibrant daylight palette, classic TV 2D animated series aesthetic, clear contextual storytelling environment (never an empty grey floor or blank studio void), uncluttered composition, vertical 9:16 framing".',
+        '- CONSISTÊNCIA DE PERSONAGEM: se houver protagonista ou personagem recorrente no roteiro, defina "characterSheet" em inglês (idade, cabelo, expressão típica e roupa fixa — ex.: "curious young man with short messy brown hair, round glasses, teal jacket, dark pants") e repita EXATAMENTE essa mesma descrição em cada visualPrompt em que ele aparecer.',
+        '- CENÁRIO SEMPRE CONTEXTUALIZADO: toda cena deve especificar um ambiente concreto e reconhecível com elementos de apoio coerentes com o tema (NUNCA chão cinza vazio, fundo branco liso ou vazio de estúdio), mantendo o fundo limpo sem poluição visual para destacar o sujeito em primeiro plano.',
+        '- REGRAS RÍGIDAS ANTI-CARA-DE-IA em TODA cena:',
+        '  * Máximo 1 a 3 personagens expressivos ou objetos icônicos em primeiro plano bem claros (NUNCA multidões distantes, mercados lotados ou dezenas de rostos pequenos).',
+        '  * ZERO texto, ZERO letras, ZERO números, ZERO placas escritas e ZERO calendários/telas com palavras dentro da imagem (represente ideias visualmente sem escrita).',
+        '  * ZERO render 3D, ZERO brilho neon roxo/laranja artificial, ZERO partículas flutuantes, ZERO gradiente airbrushed e ZERO textura granulada.',
+        '- Varie os enquadramentos entre cenas (medium shot, expressive close-up, clean wide shot, over-the-shoulder, simple visual gag).',
+        '- Marque animateWithAi: true APENAS na cena 1 (gancho inicial de máximo impacto) com durationSec: 4.5 (ou no máximo 2 cenas se houver um clímax visual indispensável), preenchendo motionPrompt em inglês descrevendo UMA ÚNICA micro-ação curta e concreta que caiba em ~3,5s (animando apenas elementos já visíveis no visualPrompt) + UM ÚNICO movimento de câmera suave e contínuo, sem cortes (ex.: "smooth 2D cartoon animation, character widens eyes and leans back slightly as a single sheet of paper lifts off the desk, slow continuous camera push-in"). Nas demais cenas estáticas, deixe animateWithAi: false.',
       ];
 
   const titleCardExamples = isHowFormat
-    ? '(ex.: "COMO ERGUERAM ISSO?!", "O SEGREDO DAS PIRÂMIDES", "CABOS NO FUNDO DO MAR")'
+    ? '(ex.: "COMO ERGUERAM ISSO?!", "POR QUE SÃO REDONDAS?", "O SEGREDO DAS PIRÂMIDES")'
     : '(ex.: "SEUS BANCOS FECHARAM?!", "UM TIRO A 4 KM?")';
 
   return [
@@ -131,24 +199,16 @@ function buildScriptPrompt(params: {
     factsText,
     revisionSection,
     '',
-    'Tom e narrativa obrigatórios:',
+    'Tom, retenção e variação emocional obrigatórios:',
     '- Fale em 2ª PESSOA DIRETA ("Você...") sempre que fizer sentido, colocando o espectador dentro da cena ou do mecanismo ("Você olha para cima...", "Você passa o cartão...", "Você ergue...").',
-    '- Frases curtas, rítmicas, faladas e visuais — ZERO tom acadêmico ou enciclopédico. Use contraste surpreendente, analogias simples e visualizações concretas.',
+    '- RE-HOOK A CADA ~10 SEGUNDOS: a cada ~25 palavras, introduza uma micro-virada ou pergunta de curiosidade ("Mas aí veio o choque...", "Só que tinha um detalhe...", "E o pior ainda não chegou...") para impedir que o espectador passe o vídeo.',
+    '- VARIAÇÃO DE ENTREGA EMOCIONAL (para voz TTS expressiva): alterne frases muito curtas de impacto (3–5 palavras), pausas com travessão ("—") ou reticências ("..."), perguntas retóricas e ironia leve. Evite parágrafos longos e tom enciclopédico/monótono.',
     ...narrativeBeats,
     '',
     'Direção de arte e ritmo visual obrigatórios (consistente em TODAS as cenas):',
-    '- Duração-alvo da narração: 28 a 36 segundos (~75 a 105 palavras em pt-BR, ritmo rápido ~165–185 palavras/min).',
+    ...durationGuidance,
     `- titleCard: manchete curtíssima de 2 a 5 palavras em CAIXA ALTA para aparecer no topo nos primeiros 2 segundos ${titleCardExamples}.`,
-    '- Storyboard com 6 a 7 cenas bem ritmadas (scenes, numeradas 1..N).',
-    '- ESTILO VISUAL FIXO em todo visualPrompt (em inglês para melhor fidelidade do Nano Banana 1K): desenho animado 2D feito à mão por um ilustrador humano — "2D hand-drawn cartoon animation frame, clean uniform black ink outlines, flat solid matte cel colors with simple crisp 2-tone shadows, subtle crisp 2D rim light separating subject from background, rich cohesive vibrant daylight palette, classic TV 2D animated series aesthetic, clear contextual storytelling environment (never an empty grey floor or blank studio void), uncluttered composition, vertical 9:16 framing".',
-    '- CONSISTÊNCIA DE PERSONAGEM: se houver protagonista ou personagem recorrente no roteiro, defina "characterSheet" em inglês (idade, cabelo, expressão típica e roupa fixa — ex.: "curious young man with short messy brown hair, round glasses, teal jacket, dark pants") e repita EXATAMENTE essa mesma descrição em cada visualPrompt em que ele aparecer.',
-    '- CENÁRIO SEMPRE CONTEXTUALIZADO: toda cena deve especificar um ambiente concreto e reconhecível com elementos de apoio coerentes com o tema (NUNCA chão cinza vazio, fundo branco liso ou vazio de estúdio), mantendo o fundo limpo sem poluição visual para destacar o sujeito em primeiro plano.',
-    '- REGRAS RÍGIDAS ANTI-CARA-DE-IA em TODA cena:',
-    '  * Máximo 1 a 3 personagens expressivos ou objetos icônicos em primeiro plano bem claros (NUNCA multidões distantes, mercados lotados ou dezenas de rostos pequenos).',
-    '  * ZERO texto, ZERO letras, ZERO números, ZERO placas escritas e ZERO calendários/telas com palavras dentro da imagem (represente ideias visualmente sem escrita).',
-    '  * ZERO render 3D, ZERO brilho neon roxo/laranja artificial, ZERO partículas flutuantes, ZERO gradiente airbrushed e ZERO textura granulada.',
-    '- Varie os enquadramentos entre cenas (medium shot, expressive close-up, clean wide shot, over-the-shoulder, simple visual gag).',
-    '- Marque animateWithAi: true APENAS na cena 1 (gancho inicial de máximo impacto) com durationSec: 4.5 (ou no máximo 2 cenas se houver um clímax visual indispensável), preenchendo motionPrompt em inglês descrevendo UMA ÚNICA micro-ação curta e concreta que caiba em ~3,5s (animando apenas elementos já visíveis no visualPrompt) + UM ÚNICO movimento de câmera suave e contínuo, sem cortes (ex.: "smooth 2D cartoon animation, character widens eyes and leans back slightly as a single sheet of paper lifts off the desk, slow continuous camera push-in"). Nas demais cenas estáticas, deixe animateWithAi: false com durationSec entre 3.5 e 4.5.',
+    ...visualDirection,
     '- cameraMotion deve ser variado entre: zoom_in, zoom_out, pan_left, pan_right, diagonal_drift.',
     '- musicMood deve ser um de: suspense, science, finance, history, neutral.',
     '- factCheckNotes deve listar os dados/fontes do dossiê efetivamente citados.',
@@ -157,10 +217,11 @@ function buildScriptPrompt(params: {
     '{',
     '  "titleCard": string,',
     '  "characterSheet"?: string,',
+    `  "visualStyle": "${params.visualStyle}",`,
     '  "narrationText": string,',
     '  "estimatedSeconds": number,',
     '  "scenes": [',
-    '    { "index": number, "durationSec": number, "visualPrompt": string, "cameraMotion": "zoom_in"|"zoom_out"|"pan_left"|"pan_right"|"diagonal_drift", "overlayEmphasis"?: string, "animateWithAi": boolean, "motionPrompt"?: string }',
+    '    { "index": number, "durationSec": number, "visualPrompt": string, "cameraMotion": "zoom_in"|"zoom_out"|"pan_left"|"pan_right"|"diagonal_drift", "overlayEmphasis"?: string, "animateWithAi": boolean, "motionPrompt"?: string, "pixelScene"?: string, "pixelExpression"?: string }',
     '  ],',
     '  "musicMood": "suspense"|"science"|"finance"|"history"|"neutral",',
     '  "factCheckNotes": string[]',
@@ -198,11 +259,16 @@ export async function writeScriptAndStoryboard(
     previousScriptRaw = await fs.promises.readFile(previousScriptPath, 'utf8');
   }
 
+  const visualStyle: VisualStyle = input.visualStyle ?? '2d_cartoon';
+  const targetDurationSec = input.targetDurationSec ?? 60;
+
   const prompt = buildScriptPrompt({
     research,
     hookFormula: input.hookFormula,
     feedback: input.feedback,
     previousScriptRaw,
+    targetDurationSec,
+    visualStyle,
   });
 
   const rawStoryboard = await deps.gemini.generateStructuredJson({
@@ -213,7 +279,11 @@ export async function writeScriptAndStoryboard(
   });
 
   // Re-validate explicitly in case provider is mocked or skips schema execution
-  const storyboard = scriptStoryboardSchema.parse(rawStoryboard);
+  const parsedStoryboard = scriptStoryboardSchema.parse(rawStoryboard);
+  const storyboard: ScriptStoryboard = {
+    ...parsedStoryboard,
+    visualStyle: parsedStoryboard.visualStyle ?? visualStyle,
+  };
 
   const scriptPath = await deps.store.writeJson(input.runId, 'script.json', storyboard);
   const resolvedLlmModel = input.llmModel ?? deps.gemini.defaultLlmModel ?? 'gemini-3.5-flash-lite';

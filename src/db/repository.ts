@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3';
 import {
   CATEGORIES,
   type Category,
+  type ChannelStrategySummary,
   type CostEventRecord,
   type CostStage,
   type CostTool,
@@ -22,6 +23,8 @@ import {
   type RunOverrides,
   type RunRecord,
   type RunStatus,
+  type StrategyGroupMetric,
+  type VisualStyle,
 } from '../types.js';
 
 const STAGE_LABELS: Record<CostStage, string> = {
@@ -44,6 +47,7 @@ const TOOL_LABELS: Record<CostTool, string> = {
   groq_whisper: 'Groq Whisper',
   fal_cutout: 'fal.ai BiRefNet 2.5D',
   fal_video: 'fal.ai Vídeo IA',
+  pixel_code: '8-bit Procedural (Código)',
   legacy: 'Legado',
 };
 
@@ -1312,5 +1316,126 @@ export class CasuloRepository {
   clearQueuedTopics(): number {
     const info = this.clearQueuedTopicsStmt.run();
     return info.changes;
+  }
+
+  listRecentVisualStyles(limit = 6): VisualStyle[] {
+    const runs = this.listRecentRuns(limit);
+    return runs.map((run) =>
+      run.overridesJson?.visualStyle === '8bit_code' ? '8bit_code' : '2d_cartoon',
+    );
+  }
+
+  getChannelStrategySummary(batchSize = 10): ChannelStrategySummary {
+    const safeBatchSize = Math.max(1, Math.trunc(batchSize));
+    const rows = this.db
+      .prepare(
+        `
+        SELECT
+          p.run_id,
+          p.category,
+          p.hook_formula,
+          r.overrides_json,
+          s.view_count
+        FROM published_history p
+        LEFT JOIN runs r ON r.id = p.run_id
+        LEFT JOIN youtube_video_stats s ON s.youtube_video_id = p.youtube_video_id
+        ORDER BY p.published_at DESC, p.rowid DESC
+      `,
+      )
+      .all() as Array<{
+      run_id: string;
+      category: Category;
+      hook_formula: string;
+      overrides_json: string | null;
+      view_count: number | null;
+    }>;
+
+    const totalPublished = rows.length;
+    const currentBatchNumber = Math.floor(totalPublished / safeBatchSize) + 1;
+    const currentBatchProgress = totalPublished % safeBatchSize;
+    const remainingInBatch =
+      totalPublished > 0 && currentBatchProgress === 0 ? 0 : safeBatchSize - currentBatchProgress;
+
+    const aggregate = (
+      entries: Array<{ key: string; label: string; viewCount: number | null }>,
+    ): StrategyGroupMetric[] => {
+      const map = new Map<
+        string,
+        { key: string; label: string; videoCount: number; syncedCount: number; totalViews: number }
+      >();
+      for (const e of entries) {
+        const existing = map.get(e.key) ?? {
+          key: e.key,
+          label: e.label,
+          videoCount: 0,
+          syncedCount: 0,
+          totalViews: 0,
+        };
+        existing.videoCount += 1;
+        if (e.viewCount !== null && e.viewCount !== undefined) {
+          existing.syncedCount += 1;
+          existing.totalViews += e.viewCount;
+        }
+        map.set(e.key, existing);
+      }
+      return [...map.values()]
+        .map((v) => ({
+          ...v,
+          avgViews: v.syncedCount > 0 ? Math.round(v.totalViews / v.syncedCount) : null,
+        }))
+        .sort((a, b) => (b.avgViews ?? -1) - (a.avgViews ?? -1) || b.videoCount - a.videoCount);
+    };
+
+    const styleEntries = rows.map((row) => {
+      let overrides: RunOverrides | null = null;
+      if (row.overrides_json) {
+        try {
+          overrides = JSON.parse(row.overrides_json) as RunOverrides;
+        } catch {
+          overrides = null;
+        }
+      }
+      const style: VisualStyle =
+        overrides?.visualStyle === '8bit_code' ? '8bit_code' : '2d_cartoon';
+      return {
+        key: style,
+        label: style === '8bit_code' ? '8-bit (Código)' : '2D Cartoon',
+        viewCount: row.view_count,
+      };
+    });
+
+    const formatEntries = rows.map((row) => {
+      const norm = row.hook_formula
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim();
+      const isHow =
+        (/^(como|por que)\b/.test(norm) &&
+          !/\b(teria|seria|fosse|aconteceria|mudaria|bastaria)\b/.test(norm)) ||
+        /\bsegredo de como\b|\bdetalhe oculto\b/.test(norm);
+      return {
+        key: isHow ? 'how' : 'speculative',
+        label: isHow ? 'Como / Por que' : 'E se...',
+        viewCount: row.view_count,
+      };
+    });
+
+    const categoryEntries = rows.map((row) => ({
+      key: row.category,
+      label: row.category,
+      viewCount: row.view_count,
+    }));
+
+    return {
+      totalPublished,
+      batchSize: safeBatchSize,
+      currentBatchNumber,
+      currentBatchProgress,
+      remainingInBatch,
+      byStyle: aggregate(styleEntries),
+      byFormat: aggregate(formatEntries),
+      byCategory: aggregate(categoryEntries),
+    };
   }
 }

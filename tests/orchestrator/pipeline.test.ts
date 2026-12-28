@@ -365,10 +365,11 @@ describe('PipelineOrchestrator', () => {
     const revised = await h.orchestrator.reviseRun(run!.id, 'anima a cena 3 com modelo HD');
 
     expect(revised.version).toBe(2);
-    expect(revised.overridesJson).toEqual({
+    expect(revised.overridesJson).toMatchObject({
       imageModel: 'gemini-3-pro-image-preview',
       ttsVoice: 'Charon',
     });
+    expect(revised.overridesJson?.animateAi).toBeUndefined();
     expect(revised.overridesJson?.animateAi).toBeUndefined();
     expect(h.calls.map((c) => c.name)).toEqual([
       'generate_scene_visual',

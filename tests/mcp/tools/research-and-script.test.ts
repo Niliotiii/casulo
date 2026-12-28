@@ -238,6 +238,26 @@ describe('research_topic & write_script_and_storyboard', () => {
       expect(prompt).toContain('empty grey floor');
       expect(prompt).toContain('rim light');
       expect(prompt).toContain('UMA ÚNICA micro-ação');
+      expect(prompt).toContain('RE-HOOK A CADA ~10 SEGUNDOS');
+      expect(prompt).toContain('55 a 62 segundos');
+      expect(prompt).toContain('VARIAÇÃO DE ENTREGA EMOCIONAL');
+
+      // Test 8-bit procedural code visual style + 30s mode
+      const written8bit = await writeScriptAndStoryboard(
+        { repo, store, gemini: gemini as never },
+        {
+          runId: 'r-how',
+          researchPath: res.researchPath,
+          hookFormula: 'Por que...',
+          visualStyle: '8bit_code',
+          targetDurationSec: 32,
+        },
+      );
+      expect(written8bit.visualStyle).toBe('8bit_code');
+      const prompt8bit = gemini.generateStructuredJson.mock.calls[1]?.[0]?.prompt as string;
+      expect(prompt8bit).toContain('8bit_code');
+      expect(prompt8bit).toContain('pixelScene');
+      expect(prompt8bit).toContain('28 a 36 segundos');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

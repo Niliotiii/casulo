@@ -554,4 +554,64 @@ describe('MCP production tools (narration, scene visual, render)', () => {
     expect(fallbackRes.foregroundPath).toBeUndefined();
     expect(fallbackRes.estimatedCostUsd).toBeCloseTo(0.039, 6);
   });
+
+  it('generates zero-cost 8bit_code video scenes without calling Gemini or fal.ai', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'casulo-8bit-tool-'));
+    try {
+      const repo = new CasuloRepository(openDatabase(':memory:'));
+      const store = new ArtifactStore(dir);
+      repo.createRun({
+        id: 'run-8bit',
+        slotKey: 's-8bit',
+        category: 'tecnologia',
+        overridesJson: { visualStyle: '8bit_code' },
+      });
+
+      const gemini = {
+        defaultImageModel: 'gemini-2.5-flash-image',
+        generateImage1k: vi.fn(),
+      };
+      const renderPixelScene = vi.fn().mockImplementation(async (args) => {
+        fs.mkdirSync(path.dirname(args.outputMp4Path), { recursive: true });
+        fs.writeFileSync(args.outputMp4Path, Buffer.from('fake-8bit-mp4'));
+        fs.writeFileSync(args.previewPngPath, Buffer.from('fake-8bit-png'));
+        return {
+          videoPath: args.outputMp4Path,
+          imagePath: args.previewPngPath,
+          theme: 'tech_server' as const,
+          expression: 'shocked' as const,
+        };
+      });
+
+      const out = await generateSceneVisual(
+        { repo, store, gemini: gemini as never, renderPixelScene },
+        {
+          runId: 'run-8bit',
+          sceneIndex: 1,
+          visualPrompt: 'Data center server room with blinking lights',
+          durationSec: 5.5,
+          visualStyle: '8bit_code',
+          category: 'tecnologia',
+          pixelScene: 'tech_server',
+          pixelExpression: 'shocked',
+        },
+      );
+
+      expect(gemini.generateImage1k).not.toHaveBeenCalled();
+      expect(renderPixelScene).toHaveBeenCalledTimes(1);
+      expect(out.assetType).toBe('video');
+      expect(out.estimatedCostUsd).toBe(0);
+      expect(out.modelUsed).toBe('casulo-8bit-procedural');
+      expect(repo.listCostEventsForRun('run-8bit')).toEqual([
+        expect.objectContaining({
+          stage: 'imagens',
+          tool: 'pixel_code',
+          model: 'casulo-8bit-procedural',
+          amountUsd: 0,
+        }),
+      ]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -729,6 +729,7 @@ describe('Telegram bot, webhook security, and HTTP entrypoint', () => {
       expect(helpText).toContain('/comandos');
       expect(helpText).toContain('/gerar');
       expect(helpText).toContain('/fila');
+      expect(helpText).toContain('/estrategia');
       expect(helpText).toContain('/status');
       expect(helpText).toContain('/views');
       expect(helpText).toContain('/custos');
@@ -950,5 +951,117 @@ describe('Telegram bot, webhook security, and HTTP entrypoint', () => {
     await h.controller.bot.handleUpdate(textUpdate(97, OWNER_CHAT_ID, '/fila limpar'));
     expect(String(h.apiCalls.at(-1)?.payload.text)).toContain('Fila limpa (1 tema removido)');
     expect(h.repo.countQueuedTopics()).toBe(0);
+  });
+
+  it('supports /gerar style & duration modifiers, /estrategia 10-video batch analytics, and cross-platform repost kit on publish', async () => {
+    const h = await setupHarness();
+    cleanups.push(async () => {
+      h.db.close();
+      await fs.rm(h.tmpDir, { recursive: true, force: true });
+    });
+
+    // /gerar with 8bit + 30s + category + customTopic
+    h.orchestrator.startManualRun.mockResolvedValueOnce({
+      id: 'run_8bit',
+      slotKey: 'manual:1',
+      replacementCount: 0,
+      status: 'AWAITING_APPROVAL',
+      category: 'tecnologia',
+      version: 1,
+      estimatedCostUsd: 0.03,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    await h.controller.bot.handleUpdate(
+      textUpdate(100, OWNER_CHAT_ID, '/gerar 8bit 30s tecnologia: Como cabos submarinos funcionam?'),
+    );
+    expect(h.orchestrator.startManualRun).toHaveBeenCalledWith(
+      'tecnologia',
+      'Como cabos submarinos funcionam?',
+      { visualStyle: '8bit_code', targetDurationSec: 32 },
+    );
+
+    // Populate runs across both styles + formats and test /estrategia
+    h.repo.createRun({
+      id: 'run_s1',
+      slotKey: 'es1',
+      status: 'PUBLISHED',
+      category: 'tecnologia',
+      hookFormula: 'Como funciona na prática...',
+      overridesJson: { visualStyle: '8bit_code' },
+    });
+    h.repo.createRun({
+      id: 'run_s2',
+      slotKey: 'es2',
+      status: 'PUBLISHED',
+      category: 'historia',
+      hookFormula: 'E se...',
+      overridesJson: { visualStyle: '2d_cartoon' },
+    });
+    h.repo.recordPublished({
+      runId: 'run_s1',
+      category: 'tecnologia',
+      topic: 'Cabos submarinos',
+      hookFormula: 'Como funciona na prática...',
+      youtubeVideoId: 'yt_s1',
+      youtubeUrl: 'https://youtube.com/shorts/yt_s1',
+      title: 'Como cabos submarinos funcionam #Shorts',
+      publishedAt: '2026-12-28T10:00:00.000Z',
+    });
+    h.repo.recordPublished({
+      runId: 'run_s2',
+      category: 'historia',
+      topic: 'E se Roma não caísse',
+      hookFormula: 'E se...',
+      youtubeVideoId: 'yt_s2',
+      youtubeUrl: 'https://youtube.com/shorts/yt_s2',
+      title: 'E se Roma não caísse #Shorts',
+      publishedAt: '2026-12-28T11:00:00.000Z',
+    });
+    h.repo.upsertYouTubeVideoStats([
+      {
+        youtubeVideoId: 'yt_s1',
+        runId: 'run_s1',
+        viewCount: 2400,
+        likeCount: 80,
+        commentCount: 10,
+        syncedAt: '2026-12-28T12:00:00.000Z',
+      },
+      {
+        youtubeVideoId: 'yt_s2',
+        runId: 'run_s2',
+        viewCount: 900,
+        likeCount: 25,
+        commentCount: 2,
+        syncedAt: '2026-12-28T12:00:00.000Z',
+      },
+    ]);
+
+    await h.controller.bot.handleUpdate(textUpdate(101, OWNER_CHAT_ID, '/estrategia'));
+    const strategyText = String(h.apiCalls.at(-1)?.payload.text);
+    expect(strategyText).toContain('Lote #1: 2/10 vídeos');
+    expect(strategyText).toContain('8-bit (Código)');
+    expect(strategyText).toContain('2D Cartoon');
+    expect(strategyText).toContain('Como / Por que');
+    expect(strategyText).toContain('E se...');
+    expect(strategyText).toContain('TikTok');
+
+    // Approving a run includes cross-platform repost kit
+    h.orchestrator.approveAndPublishRun.mockResolvedValueOnce({
+      id: 'run_s1',
+      slotKey: 'es1',
+      replacementCount: 0,
+      status: 'PUBLISHED',
+      category: 'tecnologia',
+      topic: 'Cabos submarinos',
+      version: 1,
+      estimatedCostUsd: 0.03,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    await h.controller.bot.handleUpdate(callbackUpdate(102, OWNER_CHAT_ID, 'approve:run_s1'));
+    const publishMsg = String(h.apiCalls.at(-1)?.payload.text);
+    expect(publishMsg).toContain('Kit pronto para repost (TikTok / Instagram Reels / Facebook)');
+    expect(publishMsg).toContain('#tiktok');
   });
 });

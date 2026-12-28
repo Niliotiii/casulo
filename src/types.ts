@@ -1,6 +1,30 @@
 export const CATEGORIES = ['financas', 'tecnologia', 'ciencia', 'historia'] as const;
 export type Category = (typeof CATEGORIES)[number];
 
+export const VISUAL_STYLES = ['2d_cartoon', '8bit_code'] as const;
+export type VisualStyle = (typeof VISUAL_STYLES)[number];
+
+export const VISUAL_STYLE_MODES = ['auto', '2d_cartoon', '8bit_code'] as const;
+export type VisualStyleMode = (typeof VISUAL_STYLE_MODES)[number];
+
+export const SHORT_DURATION_MODES = ['30s', '60s', 'auto'] as const;
+export type ShortDurationMode = (typeof SHORT_DURATION_MODES)[number];
+
+export const PIXEL_SCENE_THEMES = [
+  'desert_pyramids',
+  'sky_airplane',
+  'ocean_ship',
+  'city_bank',
+  'space_cosmos',
+  'lab_science',
+  'tech_server',
+  'history_castle',
+] as const;
+export type PixelSceneTheme = (typeof PIXEL_SCENE_THEMES)[number];
+
+export const PIXEL_EXPRESSIONS = ['curious', 'shocked', 'explaining', 'thinking'] as const;
+export type PixelExpression = (typeof PIXEL_EXPRESSIONS)[number];
+
 export type RunStatus =
   | 'PENDING'
   | 'RESEARCHING'
@@ -33,6 +57,8 @@ export interface RunOverrides {
   videoModel?: string;
   musicTrackId?: string;
   captionStyle?: string;
+  visualStyle?: VisualStyle;
+  targetDurationSec?: number;
 }
 
 export interface RunRecord {
@@ -79,11 +105,14 @@ export interface ScenePlan {
   overlayEmphasis?: string;
   animateWithAi?: boolean;
   motionPrompt?: string;
+  pixelScene?: PixelSceneTheme;
+  pixelExpression?: PixelExpression;
 }
 
 export interface ScriptStoryboard {
   titleCard?: string;
   characterSheet?: string;
+  visualStyle?: VisualStyle;
   narrationText: string;
   estimatedSeconds: number;
   scenes: ScenePlan[];
@@ -182,9 +211,30 @@ export const COST_TOOLS = [
   'groq_whisper',
   'fal_cutout',
   'fal_video',
+  'pixel_code',
   'legacy',
 ] as const;
 export type CostTool = (typeof COST_TOOLS)[number];
+
+export interface StrategyGroupMetric {
+  key: string;
+  label: string;
+  videoCount: number;
+  syncedCount: number;
+  totalViews: number;
+  avgViews: number | null;
+}
+
+export interface ChannelStrategySummary {
+  totalPublished: number;
+  batchSize: number;
+  currentBatchNumber: number;
+  currentBatchProgress: number;
+  remainingInBatch: number;
+  byStyle: StrategyGroupMetric[];
+  byFormat: StrategyGroupMetric[];
+  byCategory: StrategyGroupMetric[];
+}
 
 export interface RecordCostEventInput {
   runId: string;

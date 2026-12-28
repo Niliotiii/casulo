@@ -5,7 +5,10 @@ import type { CasuloRepository } from '../db/repository.js';
 import type { InternalMcpClient } from '../mcp/client.js';
 import type { GenerateNarrationOutput } from '../mcp/tools/generate-narration.js';
 import type { GenerateSceneVisualOutput } from '../mcp/tools/generate-scene.js';
-import type { PickTopicOutput } from '../mcp/tools/pick-topic.js';
+import {
+  selectVisualStyleForContent,
+  type PickTopicOutput,
+} from '../mcp/tools/pick-topic.js';
 import type { PublishYoutubeShortOutput } from '../mcp/tools/publish-youtube.js';
 import type { RenderShortToolOutput } from '../mcp/tools/render-short.js';
 import type { ResearchTopicOutput } from '../mcp/tools/research-topic.js';
@@ -21,6 +24,7 @@ import type {
   RunStatus,
   ScenePlan,
   ScriptStoryboard,
+  VisualStyle,
 } from '../types.js';
 import { estimateCostUsd } from '../utils/cost.js';
 import { planRevision } from './revision-planner.js';
@@ -169,9 +173,20 @@ export class PipelineOrchestrator {
     return this.executeNewRun({ slotKey, replacementCount: 0, category });
   }
 
-  async startManualRun(category?: Category, customTopic?: string): Promise<RunRecord> {
+  async startManualRun(
+    category?: Category,
+    customTopic?: string,
+    opts?: { visualStyle?: VisualStyle; targetDurationSec?: number },
+  ): Promise<RunRecord> {
     const slotKey = `manual:${new Date().toISOString()}`;
-    return this.executeNewRun({ slotKey, replacementCount: 0, category, customTopic });
+    return this.executeNewRun({
+      slotKey,
+      replacementCount: 0,
+      category,
+      customTopic,
+      visualStyle: opts?.visualStyle,
+      targetDurationSec: opts?.targetDurationSec,
+    });
   }
 
   async reviseRun(runId: string, feedbackText: string): Promise<RunRecord> {
@@ -484,6 +499,8 @@ export class PipelineOrchestrator {
           researchPath,
           hookFormula: run.hookFormula!,
           ...(overrides.llmModel ? { llmModel: overrides.llmModel } : {}),
+          ...(overrides.visualStyle ? { visualStyle: overrides.visualStyle } : {}),
+          ...(overrides.targetDurationSec ? { targetDurationSec: overrides.targetDurationSec } : {}),
         });
       } else {
         script = await this.deps.store.readJson<ScriptStoryboard>(runId, 'script.json');
@@ -776,6 +793,10 @@ export class PipelineOrchestrator {
               researchPath,
               hookFormula: run.hookFormula ?? 'E se...',
               ...(persistedOverrides.llmModel ? { llmModel: persistedOverrides.llmModel } : {}),
+              ...(persistedOverrides.visualStyle ? { visualStyle: persistedOverrides.visualStyle } : {}),
+              ...(persistedOverrides.targetDurationSec
+                ? { targetDurationSec: persistedOverrides.targetDurationSec }
+                : {}),
             },
           );
           markDone('script');
@@ -822,13 +843,33 @@ export class PipelineOrchestrator {
     return this.requireRun(runId);
   }
 
+  private resolveTargetDurationSec(explicitDurationSec?: number): number {
+    if (explicitDurationSec !== undefined) {
+      return explicitDurationSec;
+    }
+    const mode = this.deps.config.shortDurationMode ?? '60s';
+    if (mode === '30s') {
+      return 32;
+    }
+    if (mode === '60s') {
+      return 60;
+    }
+    const latest = this.deps.repo.listRecentRuns(1)[0];
+    const lastTarget = latest?.overridesJson?.targetDurationSec;
+    return lastTarget && lastTarget >= 45 ? 32 : 60;
+  }
+
   private async executeNewRun(params: {
     slotKey: string;
     replacementCount: number;
     category?: Category;
     customTopic?: string;
     excludeTopicIds?: string[];
+    visualStyle?: VisualStyle;
+    targetDurationSec?: number;
   }): Promise<RunRecord> {
+    const recentStylesBeforeRun = this.deps.repo.listRecentVisualStyles(6);
+    const resolvedTargetDurationSec = this.resolveTargetDurationSec(params.targetDurationSec);
     const runId = this.generateRunId();
     const run = this.deps.repo.createRun({
       id: runId,
@@ -839,7 +880,6 @@ export class PipelineOrchestrator {
       topic: params.customTopic ?? null,
       version: 1,
     });
-    const overrides = run.overridesJson ?? {};
 
     try {
       const pickArgs: Record<string, unknown> = {};
@@ -850,11 +890,25 @@ export class PipelineOrchestrator {
       }
 
       const picked = await this.deps.mcp.callTool<PickTopicOutput>('pick_topic', pickArgs);
+      const resolvedVisualStyle = selectVisualStyleForContent({
+        mode: this.deps.config.visualStyleMode ?? 'auto',
+        recentStyles: recentStylesBeforeRun,
+        category: picked.category,
+        hookFormula: picked.hookFormula,
+        explicitStyle: params.visualStyle,
+      });
+
+      const overrides: RunOverrides = {
+        ...(run.overridesJson ?? {}),
+        visualStyle: resolvedVisualStyle,
+        targetDurationSec: resolvedTargetDurationSec,
+      };
 
       this.deps.repo.updateRun(runId, {
         category: picked.category,
         topic: picked.topic,
         hookFormula: picked.hookFormula,
+        overridesJson: overrides,
         status: 'RESEARCHING',
         lastError: null,
       });
@@ -875,6 +929,8 @@ export class PipelineOrchestrator {
           runId,
           researchPath: research.researchPath,
           hookFormula: picked.hookFormula,
+          targetDurationSec: resolvedTargetDurationSec,
+          visualStyle: resolvedVisualStyle,
           ...(overrides.llmModel ? { llmModel: overrides.llmModel } : {}),
         },
       );
@@ -913,8 +969,12 @@ export class PipelineOrchestrator {
     onSceneComplete?: (sceneIndex: number) => void,
     reuseExistingImage = false,
   ): Promise<GenerateSceneVisualOutput[]> {
+    const runRecord = this.deps.repo.getRun(runId);
+    const visualStyle = overrides.visualStyle;
+    const isPixelCode = visualStyle === '8bit_code';
     const results: GenerateSceneVisualOutput[] = [];
     const hybridAllowed =
+      !isPixelCode &&
       overrides.animateAi === undefined &&
       this.deps.config.hybridAiVideoEnabled &&
       !this.deps.config.deferAiVideoToApproval &&
@@ -923,7 +983,7 @@ export class PipelineOrchestrator {
     let hybridUsed = 0;
 
     for (const scene of scenes) {
-      let animateAi: boolean | undefined = overrides.animateAi;
+      let animateAi: boolean | undefined = isPixelCode ? undefined : overrides.animateAi;
       if (animateAi === undefined && hybridAllowed && scene.animateWithAi && hybridUsed < maxHybrid) {
         animateAi = true;
         hybridUsed += 1;
@@ -942,6 +1002,10 @@ export class PipelineOrchestrator {
           ...(overrides.imageModel ? { imageModel: overrides.imageModel } : {}),
           ...(animateAi !== undefined ? { animateAi } : {}),
           ...(overrides.videoModel ? { videoModel: overrides.videoModel } : {}),
+          ...(visualStyle ? { visualStyle } : {}),
+          ...(runRecord?.category ? { category: runRecord.category } : {}),
+          ...(scene.pixelScene ? { pixelScene: scene.pixelScene } : {}),
+          ...(scene.pixelExpression ? { pixelExpression: scene.pixelExpression } : {}),
         },
       );
       results.push(output);

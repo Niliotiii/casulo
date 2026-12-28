@@ -106,6 +106,14 @@ const envSchema = z.object({
   ),
   ENABLE_25D_PARALLAX: parseBooleanEnv(true),
   DEFER_AI_VIDEO_TO_APPROVAL: parseBooleanEnv(true),
+  SHORT_DURATION_MODE: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() !== '' ? value.trim().toLowerCase() : undefined),
+    z.enum(['30s', '60s', 'auto']).default('60s'),
+  ),
+  VISUAL_STYLE_MODE: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() !== '' ? value.trim().toLowerCase() : undefined),
+    z.enum(['auto', '2d_cartoon', '8bit_code']).default('auto'),
+  ),
 });
 
 export interface AppConfig {
@@ -142,6 +150,8 @@ export interface AppConfig {
   maxHybridAiScenes: number;
   enable25dParallax: boolean;
   deferAiVideoToApproval: boolean;
+  shortDurationMode: '30s' | '60s' | 'auto';
+  visualStyleMode: 'auto' | '2d_cartoon' | '8bit_code';
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -180,5 +190,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     maxHybridAiScenes: parsed.MAX_HYBRID_AI_SCENES,
     enable25dParallax: parsed.ENABLE_25D_PARALLAX,
     deferAiVideoToApproval: parsed.DEFER_AI_VIDEO_TO_APPROVAL,
+    shortDurationMode: parsed.SHORT_DURATION_MODE,
+    visualStyleMode: parsed.VISUAL_STYLE_MODE,
   };
 }

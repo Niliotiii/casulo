@@ -1,10 +1,17 @@
 import fs from 'node:fs';
 import { z } from 'zod';
+import {
+  CATEGORIES,
+  PIXEL_EXPRESSIONS,
+  PIXEL_SCENE_THEMES,
+  VISUAL_STYLES,
+} from '../../types.js';
 import type { CasuloRepository } from '../../db/repository.js';
 import type { ArtifactStore } from '../../storage/artifacts.js';
 import type { GeminiProvider } from '../../providers/gemini.js';
 import type { ForegroundCutoutProvider } from '../../providers/fal-cutout.js';
 import type { VideoAnimator } from '../../providers/fal-video.js';
+import { renderPixelArtScene } from '../../media/pixel-art-renderer.js';
 import {
   estimateCostUsd,
   estimateFalVideoCostUsd,
@@ -24,6 +31,10 @@ export const generateSceneVisualInputSchema = z.object({
   reuseExistingImage: z.boolean().optional().default(false),
   videoModel: z.string().optional(),
   durationSec: z.number().positive().optional(),
+  visualStyle: z.enum(VISUAL_STYLES).optional(),
+  category: z.enum(CATEGORIES).optional(),
+  pixelScene: z.enum(PIXEL_SCENE_THEMES).optional(),
+  pixelExpression: z.enum(PIXEL_EXPRESSIONS).optional(),
 });
 
 export type GenerateSceneVisualInput = z.input<typeof generateSceneVisualInputSchema>;
@@ -46,6 +57,7 @@ export interface GenerateSceneVisualDeps {
   videoAnimator?: VideoAnimator | null;
   cutoutProvider?: ForegroundCutoutProvider | null;
   enable25dParallax?: boolean;
+  renderPixelScene?: typeof renderPixelArtScene;
 }
 
 const HAND_DRAWN_2D_STYLE_GUARDRAIL =
@@ -71,11 +83,46 @@ export async function generateSceneVisual(
     );
   }
 
-  ensureRunRecord(deps.repo, input.runId, { status: 'PRODUCING' });
+  const runRecord = ensureRunRecord(deps.repo, input.runId, { status: 'PRODUCING' });
   await deps.store.ensureRunDir(input.runId);
 
   const imagePath = deps.store.getScenePath(input.runId, input.sceneIndex, 'png');
   const fgPath = deps.store.getSceneForegroundPath(input.runId, input.sceneIndex);
+
+  if (input.visualStyle === '8bit_code') {
+    const videoPath = deps.store.getScenePath(input.runId, input.sceneIndex, 'mp4');
+    const pixelRenderer = deps.renderPixelScene ?? renderPixelArtScene;
+    await pixelRenderer({
+      outputMp4Path: videoPath,
+      previewPngPath: imagePath,
+      durationSec: input.durationSec ?? 5.5,
+      visualPrompt: input.visualPrompt,
+      category: input.category ?? runRecord.category ?? 'ciencia',
+      sceneIndex: input.sceneIndex,
+      ...(input.pixelScene ? { pixelScene: input.pixelScene } : {}),
+      ...(input.pixelExpression ? { pixelExpression: input.pixelExpression } : {}),
+    });
+    await fs.promises.rm(fgPath, { force: true });
+
+    deps.repo.recordCostEvent({
+      runId: input.runId,
+      stage: 'imagens',
+      tool: 'pixel_code',
+      model: 'casulo-8bit-procedural',
+      amountUsd: 0,
+    });
+
+    return {
+      sceneIndex: input.sceneIndex,
+      assetPath: videoPath,
+      imagePath,
+      videoPath,
+      assetType: 'video',
+      modelUsed: 'casulo-8bit-procedural',
+      estimatedCostUsd: 0,
+    };
+  }
+
   const resolvedImageModel =
     input.imageModel ?? deps.gemini.defaultImageModel ?? 'gemini-2.5-flash-image';
 

@@ -555,7 +555,7 @@ describe('MCP production tools (narration, scene visual, render)', () => {
     expect(fallbackRes.estimatedCostUsd).toBeCloseTo(0.039, 6);
   });
 
-  it('generates zero-cost 8bit_code video scenes without calling Gemini or fal.ai', async () => {
+  it('generates LLM-directed 8bit_code video scenes without calling Gemini Image or fal.ai', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'casulo-8bit-tool-'));
     try {
       const repo = new CasuloRepository(openDatabase(':memory:'));
@@ -564,13 +564,23 @@ describe('MCP production tools (narration, scene visual, render)', () => {
         id: 'run-8bit',
         slotKey: 's-8bit',
         category: 'tecnologia',
+        topic: 'Por que janelas de avião são arredondadas?',
         overridesJson: { visualStyle: '8bit_code' },
       });
 
       const gemini = {
         defaultImageModel: 'gemini-2.5-flash-image',
+        defaultLlmModel: 'gemini-3.5-flash-lite',
         generateImage1k: vi.fn(),
       };
+      const directPixelScene = vi.fn().mockResolvedValue({
+        skyColors: ['#102040', '#204080'],
+        hudLabel: 'CANTOS VIVOS',
+        layers: [
+          { kind: 'window_square', x: 38, y: 86, w: 58, h: 58, color: '#6ea8dc' },
+          { kind: 'crack', x: 38, y: 86, x2: 52, y2: 100, color: '#ff3b3b', growProgress: true },
+        ],
+      });
       const renderPixelScene = vi.fn().mockImplementation(async (args) => {
         fs.mkdirSync(path.dirname(args.outputMp4Path), { recursive: true });
         fs.writeFileSync(args.outputMp4Path, Buffer.from('fake-8bit-mp4'));
@@ -581,33 +591,44 @@ describe('MCP production tools (narration, scene visual, render)', () => {
           theme: 'tech_server' as const,
           expression: 'shocked' as const,
           action: 'mechanism_gears' as const,
+          usedCustomSpec: Boolean(args.customSpec),
         };
       });
 
       const out = await generateSceneVisual(
-        { repo, store, gemini: gemini as never, renderPixelScene },
+        { repo, store, gemini: gemini as never, renderPixelScene, directPixelScene },
         {
           runId: 'run-8bit',
           sceneIndex: 1,
-          visualPrompt: 'Data center server room with blinking lights',
+          visualPrompt: 'Square aircraft window cracking at sharp corners',
+          narrationExcerpt: 'Cantos vivos concentram a tensão e rasgam o metal.',
           durationSec: 5.5,
           visualStyle: '8bit_code',
           category: 'tecnologia',
-          pixelScene: 'tech_server',
-          pixelExpression: 'shocked',
+          overlayEmphasis: 'CANTOS VIVOS',
         },
       );
 
       expect(gemini.generateImage1k).not.toHaveBeenCalled();
-      expect(renderPixelScene).toHaveBeenCalledTimes(1);
+      expect(directPixelScene).toHaveBeenCalledTimes(1);
+      expect(renderPixelScene).toHaveBeenCalledWith(
+        expect.objectContaining({
+          customSpec: expect.objectContaining({ hudLabel: 'CANTOS VIVOS' }),
+        }),
+      );
       expect(out.assetType).toBe('video');
-      expect(out.estimatedCostUsd).toBe(0);
-      expect(out.modelUsed).toBe('casulo-8bit-procedural');
+      expect(out.modelUsed).toBe('casulo-8bit-llm-code');
+      expect(out.estimatedCostUsd).toBeCloseTo(0.002, 6);
       expect(repo.listCostEventsForRun('run-8bit')).toEqual([
         expect.objectContaining({
           stage: 'imagens',
+          tool: 'gemini_llm',
+          amountUsd: 0.002,
+        }),
+        expect.objectContaining({
+          stage: 'imagens',
           tool: 'pixel_code',
-          model: 'casulo-8bit-procedural',
+          model: 'casulo-8bit-llm-code',
           amountUsd: 0,
         }),
       ]);

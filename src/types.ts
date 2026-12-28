@@ -116,6 +116,7 @@ export interface ScenePlan {
   visualPrompt: string;
   cameraMotion: CameraMotion;
   overlayEmphasis?: string;
+  narrationExcerpt?: string;
   animateWithAi?: boolean;
   motionPrompt?: string;
   pixelScene?: PixelSceneTheme;

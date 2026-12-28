@@ -35,6 +35,7 @@ export const scenePlanSchema = z.object({
   visualPrompt: z.string().min(1),
   cameraMotion: z.enum(['zoom_in', 'zoom_out', 'pan_left', 'pan_right', 'diagonal_drift']),
   overlayEmphasis: z.string().optional(),
+  narrationExcerpt: z.string().optional(),
   animateWithAi: z.boolean().optional(),
   motionPrompt: z.string().optional(),
   pixelScene: z.enum(PIXEL_SCENE_THEMES).optional(),
@@ -61,6 +62,7 @@ const llmScenePlanSchema = z.object({
   visualPrompt: z.string().min(1),
   cameraMotion: z.enum(['zoom_in', 'zoom_out', 'pan_left', 'pan_right', 'diagonal_drift']),
   overlayEmphasis: z.string().optional(),
+  narrationExcerpt: z.string().optional(),
   animateWithAi: z.boolean().optional(),
   motionPrompt: z.string().optional(),
   pixelScene: z.string().optional(),
@@ -231,14 +233,12 @@ function buildScriptPrompt(params: {
 
   const visualDirection = isPixelStyle
     ? [
-        '- ESTILO VISUAL ATIVO: "8bit_code" (animação 8-bit interativa / pixel art gerada 100% por código com HUD retrô, diagramas animados e câmera dinâmica).',
-        '- Em TODA cena, preencha obrigatoriamente e VARIE entre cenas consecutivas:',
-        `  * "pixelScene": cenário de fundo dentre: ${PIXEL_SCENE_THEMES.join(', ')}.`,
-        `  * "pixelAction": animação interativa principal no centro da cena dentre: ${PIXEL_ACTIONS.join(', ')} (NUNCA repita a mesma pixelAction em duas cenas seguidas!).`,
-        `  * "pixelExpression": emoção do personagem 8-bit dentre: ${PIXEL_EXPRESSIONS.join(', ')}.`,
-        '  * "overlayEmphasis": texto MUITO CURTO em CAIXA ALTA (2 a 4 palavras ou um número de impacto, ex.: "27 TONELADAS", "17.468 VÁLVULAS", "SEM TECLADO", "50% MENOS ATRITO") para animar no HUD retrô 8-bit da cena.',
-        '  * "visualPrompt": descrição curta em inglês da ação/elementos da cena.',
-        '  * "animateWithAi": false em TODAS as cenas (o motor 8-bit já gera cada cena animada em código).',
+        '- ESTILO VISUAL ATIVO: "8bit_code" (animação 8-bit sob medida desenhada por código para CADA cena exatamente fiel ao trecho narrado).',
+        '- Em TODA cena, preencha obrigatoriamente:',
+        '  * "narrationExcerpt": o trecho exato (1 frase curta) do narrationText falado durante esta cena (usado para desenhar a animação 8-bit 100% sincronizada com a fala!).',
+        '  * "visualPrompt": descrição concreta em inglês dos objetos, cenários e ação exata que devem ser desenhados nesta cena (ex.: "de Havilland Comet jet flying over Mediterranean sea, red crack forming on square window corner, smoke trailing").',
+        '  * "overlayEmphasis": texto MUITO CURTO em CAIXA ALTA (2 a 4 palavras ou número de impacto, ex.: "VOO 781", "3.057 CICLOS", "CANTOS VIVOS") para animar no HUD retrô da cena.',
+        '  * "animateWithAi": false em TODAS as cenas (o motor 8-bit gera cada cena animada em código).',
       ]
     : [
         '- ESTILO VISUAL FIXO em todo visualPrompt (em inglês para melhor fidelidade do Nano Banana 1K): desenho animado 2D feito à mão por um ilustrador humano — "2D hand-drawn cartoon animation frame, clean uniform black ink outlines, flat solid matte cel colors with simple crisp 2-tone shadows, subtle crisp 2D rim light separating subject from background, rich cohesive vibrant daylight palette, classic TV 2D animated series aesthetic, clear contextual storytelling environment (never an empty grey floor or blank studio void), uncluttered composition, vertical 9:16 framing".',
@@ -292,7 +292,7 @@ function buildScriptPrompt(params: {
     '  "narrationText": string,',
     '  "estimatedSeconds": number,',
     '  "scenes": [',
-    '    { "index": number, "durationSec": number, "visualPrompt": string, "cameraMotion": "zoom_in"|"zoom_out"|"pan_left"|"pan_right"|"diagonal_drift", "overlayEmphasis"?: string, "animateWithAi": boolean, "motionPrompt"?: string, "pixelScene"?: string, "pixelExpression"?: string, "pixelAction"?: string }',
+    '    { "index": number, "durationSec": number, "narrationExcerpt"?: string, "visualPrompt": string, "cameraMotion": "zoom_in"|"zoom_out"|"pan_left"|"pan_right"|"diagonal_drift", "overlayEmphasis"?: string, "animateWithAi": boolean, "motionPrompt"?: string }',
     '  ],',
     '  "musicMood": "suspense"|"science"|"finance"|"history"|"neutral",',
     '  "factCheckNotes": string[]',

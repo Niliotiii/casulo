@@ -1004,6 +1004,8 @@ export class PipelineOrchestrator {
           ...(overrides.videoModel ? { videoModel: overrides.videoModel } : {}),
           ...(visualStyle ? { visualStyle } : {}),
           ...(runRecord?.category ? { category: runRecord.category } : {}),
+          ...(runRecord?.topic ? { topic: runRecord.topic } : {}),
+          ...(scene.narrationExcerpt ? { narrationExcerpt: scene.narrationExcerpt } : {}),
           ...(scene.cameraMotion ? { cameraMotion: scene.cameraMotion } : {}),
           ...(scene.overlayEmphasis ? { overlayEmphasis: scene.overlayEmphasis } : {}),
           ...(scene.pixelScene ? { pixelScene: scene.pixelScene } : {}),

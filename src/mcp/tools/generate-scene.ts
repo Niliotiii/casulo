@@ -13,6 +13,7 @@ import type { GeminiProvider } from '../../providers/gemini.js';
 import type { ForegroundCutoutProvider } from '../../providers/fal-cutout.js';
 import type { VideoAnimator } from '../../providers/fal-video.js';
 import { renderPixelArtScene } from '../../media/pixel-art-renderer.js';
+import { directPixelSceneWithLlm, type PixelSceneSpec } from '../../media/pixel-spec-director.js';
 import {
   estimateCostUsd,
   estimateFalVideoCostUsd,
@@ -34,6 +35,8 @@ export const generateSceneVisualInputSchema = z.object({
   durationSec: z.number().positive().optional(),
   visualStyle: z.enum(VISUAL_STYLES).optional(),
   category: z.enum(CATEGORIES).optional(),
+  topic: z.string().optional(),
+  narrationExcerpt: z.string().optional(),
   cameraMotion: z.enum(['zoom_in', 'zoom_out', 'pan_left', 'pan_right', 'diagonal_drift']).optional(),
   overlayEmphasis: z.string().optional(),
   pixelScene: z.enum(PIXEL_SCENE_THEMES).optional(),
@@ -62,6 +65,7 @@ export interface GenerateSceneVisualDeps {
   cutoutProvider?: ForegroundCutoutProvider | null;
   enable25dParallax?: boolean;
   renderPixelScene?: typeof renderPixelArtScene;
+  directPixelScene?: typeof directPixelSceneWithLlm;
 }
 
 const HAND_DRAWN_2D_STYLE_GUARDRAIL =
@@ -96,18 +100,51 @@ export async function generateSceneVisual(
   if (input.visualStyle === '8bit_code') {
     const videoPath = deps.store.getScenePath(input.runId, input.sceneIndex, 'mp4');
     const pixelRenderer = deps.renderPixelScene ?? renderPixelArtScene;
+    const pixelDirector = deps.directPixelScene ?? directPixelSceneWithLlm;
+    const category = input.category ?? runRecord.category ?? 'ciencia';
+
+    let customSpec: PixelSceneSpec | null = null;
+    let directorCostUsd = 0;
+    try {
+      customSpec = await pixelDirector(deps.gemini, {
+        topic: input.topic ?? runRecord.topic ?? input.visualPrompt,
+        category,
+        sceneIndex: input.sceneIndex,
+        ...(input.narrationExcerpt ? { narrationExcerpt: input.narrationExcerpt } : {}),
+        visualPrompt: input.visualPrompt,
+        ...(input.overlayEmphasis ? { overlayEmphasis: input.overlayEmphasis } : {}),
+        ...(input.cameraMotion ? { cameraMotion: input.cameraMotion } : {}),
+      });
+      if (customSpec) {
+        directorCostUsd = estimateCostUsd('gemini_flash_text');
+        deps.repo.recordCostEvent({
+          runId: input.runId,
+          stage: 'imagens',
+          tool: 'gemini_llm',
+          model: deps.gemini.defaultLlmModel ?? 'gemini-3.5-flash-lite',
+          amountUsd: directorCostUsd,
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(
+        `[scene] 8-bit LLM director fallback (run=${input.runId}, scene=${input.sceneIndex}): ${msg}`,
+      );
+    }
+
     await pixelRenderer({
       outputMp4Path: videoPath,
       previewPngPath: imagePath,
       durationSec: input.durationSec ?? 5.5,
       visualPrompt: input.visualPrompt,
-      category: input.category ?? runRecord.category ?? 'ciencia',
+      category,
       sceneIndex: input.sceneIndex,
       ...(input.cameraMotion ? { cameraMotion: input.cameraMotion } : {}),
       ...(input.overlayEmphasis ? { overlayEmphasis: input.overlayEmphasis } : {}),
       ...(input.pixelScene ? { pixelScene: input.pixelScene } : {}),
       ...(input.pixelExpression ? { pixelExpression: input.pixelExpression } : {}),
       ...(input.pixelAction ? { pixelAction: input.pixelAction } : {}),
+      ...(customSpec ? { customSpec } : {}),
     });
     await fs.promises.rm(fgPath, { force: true });
 
@@ -115,7 +152,7 @@ export async function generateSceneVisual(
       runId: input.runId,
       stage: 'imagens',
       tool: 'pixel_code',
-      model: 'casulo-8bit-procedural',
+      model: customSpec ? 'casulo-8bit-llm-code' : 'casulo-8bit-procedural',
       amountUsd: 0,
     });
 
@@ -125,8 +162,8 @@ export async function generateSceneVisual(
       imagePath,
       videoPath,
       assetType: 'video',
-      modelUsed: 'casulo-8bit-procedural',
-      estimatedCostUsd: 0,
+      modelUsed: customSpec ? 'casulo-8bit-llm-code' : 'casulo-8bit-procedural',
+      estimatedCostUsd: directorCostUsd,
     };
   }
 

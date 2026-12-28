@@ -9,6 +9,7 @@ import type {
   PixelSceneTheme,
 } from '../types.js';
 import { resolveFfmpegBin } from './ffmpeg.js';
+import type { PixelLayerSpec, PixelSceneSpec } from './pixel-spec-director.js';
 
 const CANVAS_W = 135;
 const CANVAS_H = 240;
@@ -1195,6 +1196,7 @@ export interface RenderPixelArtSceneInput {
   pixelScene?: PixelSceneTheme;
   pixelExpression?: PixelExpression;
   pixelAction?: PixelAction;
+  customSpec?: PixelSceneSpec | null;
 }
 
 export interface RenderPixelArtSceneOutput {
@@ -1203,6 +1205,419 @@ export interface RenderPixelArtSceneOutput {
   theme: PixelSceneTheme;
   expression: PixelExpression;
   action: PixelAction;
+  usedCustomSpec?: boolean;
+}
+
+function hexToRgba(hex: string, alpha = 1): RGBA {
+  const cleaned = hex.trim().replace(/^#/, '');
+  const r = Number.parseInt(cleaned.slice(0, 2), 16);
+  const g = Number.parseInt(cleaned.slice(2, 4), 16);
+  const b = Number.parseInt(cleaned.slice(4, 6), 16);
+  const a = Math.round(Math.max(0, Math.min(1, alpha)) * 255);
+  return [
+    Number.isFinite(r) ? r : 220,
+    Number.isFinite(g) ? g : 225,
+    Number.isFinite(b) ? b : 240,
+    a,
+  ];
+}
+
+function darkenRgba(col: RGBA, factor = 0.65): RGBA {
+  return [
+    Math.round(col[0] * factor),
+    Math.round(col[1] * factor),
+    Math.round(col[2] * factor),
+    col[3],
+  ];
+}
+
+function drawCustomPixelLayer(
+  c: PixelCanvas,
+  layer: PixelLayerSpec,
+  t: number,
+  p: number,
+  category: Category,
+): void {
+  const appearAt = layer.appearAt ?? 0;
+  if (p < appearAt) {
+    return;
+  }
+  const localP = Math.max(0, Math.min(1, (p - appearAt) / Math.max(0.05, 1 - appearAt)));
+  const ease = 1 - (1 - localP) * (1 - localP);
+
+  if (layer.blinkFreq && Math.floor(t * layer.blinkFreq) % 2 === 1) {
+    return;
+  }
+
+  const alpha = layer.alpha ?? 1;
+  const col = hexToRgba(layer.color, alpha);
+  const sec = layer.secondaryColor ? hexToRgba(layer.secondaryColor, alpha) : darkenRgba(col, 0.72);
+  const outline = layer.outlineColor ? hexToRgba(layer.outlineColor, 1) : ([18, 20, 30, 255] as RGBA);
+
+  const bob = layer.bobAmp ? Math.sin(t * (layer.bobFreq ?? 4)) * layer.bobAmp : 0;
+  const pulse = layer.pulseAmp ? Math.sin(t * (layer.pulseFreq ?? 4.5)) * layer.pulseAmp : 0;
+  const shiftX = (layer.dx ?? 0) * ease;
+  const shiftY = (layer.dy ?? 0) * ease + bob;
+
+  const x = layer.x + shiftX;
+  const y = layer.y + shiftY;
+  const w = Math.max(2, (layer.w ?? 24) + pulse);
+  const h = Math.max(2, (layer.h ?? 24) + pulse * 0.75);
+  const r = Math.max(1, (layer.r ?? 12) + pulse * 0.5);
+
+  switch (layer.kind) {
+    case 'rect': {
+      const rw = layer.growProgress ? Math.max(1, Math.round(w * localP)) : w;
+      c.fillRect(x, y, rw, h, col);
+      if (layer.outlineColor) c.drawRectOutline(x, y, rw, h, outline);
+      break;
+    }
+    case 'circle': {
+      const cr = layer.growProgress ? Math.max(1, r * localP) : r;
+      c.fillCircle(x, y, cr, col);
+      if (layer.outlineColor) c.drawCircleOutline(x, y, cr, outline);
+      break;
+    }
+    case 'ellipse': {
+      c.fillEllipse(x, y, Math.max(1, w / 2), Math.max(1, h / 2), col);
+      break;
+    }
+    case 'triangle': {
+      const x2 = (layer.x2 ?? layer.x + w) + shiftX;
+      const y2 = (layer.y2 ?? layer.y + h) + shiftY;
+      const x3 = (layer.x3 ?? layer.x - w * 0.5) + shiftX;
+      const y3 = (layer.y3 ?? layer.y + h) + shiftY;
+      c.fillTriangle(x, y, x2, y2, x3, y3, col);
+      break;
+    }
+    case 'line': {
+      const tx2 = (layer.x2 ?? layer.x + 28) + shiftX;
+      const ty2 = (layer.y2 ?? layer.y) + shiftY;
+      const gx = layer.growProgress ? x + (tx2 - x) * localP : tx2;
+      const gy = layer.growProgress ? y + (ty2 - y) * localP : ty2;
+      c.drawLine(x, y, gx, gy, col, Math.max(1, Math.min(6, Math.round(layer.w ?? 2))));
+      break;
+    }
+    case 'starfield': {
+      const sw = layer.w ?? CANVAS_W;
+      const sh = layer.h ?? 170;
+      for (let i = 0; i < 40; i += 1) {
+        const sx = x + ((i * 37 + 11) % Math.max(10, Math.round(sw)));
+        const sy = y + ((i * 53 + 7) % Math.max(10, Math.round(sh)));
+        const bright = (i + Math.floor(t * 4)) % 4 === 0;
+        c.setPixel(sx, sy, bright ? col : sec);
+      }
+      break;
+    }
+    case 'waves': {
+      const ww = layer.w ?? CANVAS_W + 32;
+      const wh = layer.h ?? 95;
+      for (let band = 0; band < 3; band += 1) {
+        const by = y + band * 14;
+        const bCol = band === 0 ? col : band === 1 ? sec : darkenRgba(sec, 0.75);
+        for (let wx = x - 16; wx < x + ww; wx += 2) {
+          const wy = Math.round(by + Math.sin(wx * 0.13 + t * (3 + band) + band * 2) * 3);
+          c.fillRect(wx, wy, 2, Math.max(2, y + wh - wy), bCol);
+          c.fillRect(wx, wy, 2, 1, [205, 240, 255, 175]);
+        }
+      }
+      break;
+    }
+    case 'grid': {
+      const gw = layer.w ?? CANVAS_W;
+      const gh = layer.h ?? 160;
+      for (let gx = x; gx <= x + gw; gx += 12) c.fillRect(gx, y, 1, gh, col);
+      for (let gy = y; gy <= y + gh; gy += 12) c.fillRect(x, gy, gw, 1, col);
+      break;
+    }
+    case 'cloud': {
+      drawCloud(c, x, y, col);
+      break;
+    }
+    case 'particles': {
+      const spread = r * (0.35 + localP * 0.9);
+      for (let i = 0; i < 12; i += 1) {
+        const ang = (i / 12) * Math.PI * 2 + t * 0.7;
+        const dist = spread * (0.4 + ((i * 7) % 10) / 14);
+        const px = x + Math.cos(ang) * dist;
+        const py = y + Math.sin(ang) * dist + localP * 10;
+        c.fillRect(px - 1, py - 1, 3, 3, i % 2 === 0 ? col : sec);
+      }
+      break;
+    }
+    case 'airplane': {
+      const aw = Math.max(28, w);
+      const ah = Math.max(12, h);
+      // Contrail
+      c.fillRect(x - 24, y + ah * 0.45, 22, 2, [255, 255, 255, 145]);
+      // Tail fin
+      c.fillTriangle(x + 2, y + ah * 0.25, x + aw * 0.22, y + ah * 0.5, x + 2, y - ah * 0.6, sec);
+      // Fuselage
+      c.fillRect(x + 4, y + ah * 0.15, aw * 0.82, ah * 0.7, col);
+      c.fillEllipse(x + aw * 0.86, y + ah * 0.5, aw * 0.14, ah * 0.35, col);
+      c.fillRect(x + 4, y + ah * 0.65, aw * 0.82, Math.max(2, ah * 0.2), darkenRgba(col, 0.78));
+      c.drawRectOutline(x + 4, y + ah * 0.15, aw * 0.82, ah * 0.7, outline);
+      // Cockpit + passenger windows
+      c.fillRect(x + aw * 0.74, y + ah * 0.25, Math.max(5, aw * 0.14), Math.max(3, ah * 0.25), [44, 82, 134, 255]);
+      const winCount = Math.max(3, Math.min(7, Math.floor(aw / 11)));
+      for (let wi = 0; wi < winCount; wi += 1) {
+        c.fillRect(
+          x + 12 + wi * Math.floor((aw * 0.58) / winCount),
+          y + ah * 0.34,
+          4,
+          4,
+          [66, 152, 232, 255],
+        );
+      }
+      // Swept wing
+      c.fillTriangle(
+        x + aw * 0.36,
+        y + ah * 0.72,
+        x + aw * 0.68,
+        y + ah * 0.72,
+        x + aw * 0.22,
+        y + ah * 1.45,
+        darkenRgba(col, 0.84),
+      );
+      break;
+    }
+    case 'window_square': {
+      const framePad = Math.max(4, Math.round(Math.min(w, h) * 0.14));
+      c.fillRect(x - framePad, y - framePad, w + framePad * 2, h + framePad * 2, sec);
+      c.drawRectOutline(x - framePad, y - framePad, w + framePad * 2, h + framePad * 2, outline);
+      c.fillRect(x, y, w, h, col);
+      c.drawRectOutline(x, y, w, h, outline);
+      // Diagonal glass shine
+      c.drawLine(x + 4, y + h - 6, x + w * 0.45, y + 4, [255, 255, 255, 165], 2);
+      break;
+    }
+    case 'window_oval': {
+      const rx = Math.max(8, w / 2);
+      const ry = Math.max(10, h / 2);
+      const cx = x + rx;
+      const cy = y + ry;
+      c.fillEllipse(cx, cy, rx + 5, ry + 5, sec);
+      c.fillEllipse(cx, cy, rx + 2, ry + 2, outline);
+      c.fillEllipse(cx, cy, rx, ry, col);
+      c.fillEllipse(cx - rx * 0.25, cy - ry * 0.25, rx * 0.3, ry * 0.22, [255, 255, 255, 175]);
+      break;
+    }
+    case 'crack': {
+      const tx2 = (layer.x2 ?? layer.x + 24) + shiftX;
+      const ty2 = (layer.y2 ?? layer.y + 24) + shiftY;
+      const prog = layer.growProgress ? localP : 1;
+      const segs = 4;
+      let px = x;
+      let py = y;
+      for (let s = 1; s <= segs; s += 1) {
+        const sp = Math.min(prog, s / segs);
+        if (sp <= (s - 1) / segs) break;
+        const segFrac = (sp - (s - 1) / segs) * segs;
+        const targetX = x + ((tx2 - x) * s) / segs + (s % 2 === 0 ? 3 : -3);
+        const targetY = y + ((ty2 - y) * s) / segs + (s % 2 === 0 ? -2 : 2);
+        const nx = px + (targetX - px) * segFrac;
+        const ny = py + (targetY - py) * segFrac;
+        c.drawLine(px, py, nx, ny, col, Math.max(2, Math.min(4, Math.round(layer.w ?? 2))));
+        px = targetX;
+        py = targetY;
+      }
+      break;
+    }
+    case 'arrow': {
+      const tx2 = (layer.x2 ?? layer.x + 22) + shiftX;
+      const ty2 = (layer.y2 ?? layer.y) + shiftY;
+      const prog = layer.growProgress ? localP : 1;
+      const ex = x + (tx2 - x) * prog;
+      const ey = y + (ty2 - y) * prog;
+      c.drawLine(x, y, ex, ey, col, 2);
+      const ang = Math.atan2(ey - y, ex - x);
+      const head = 6;
+      c.drawLine(ex, ey, ex - Math.cos(ang - 0.6) * head, ey - Math.sin(ang - 0.6) * head, col, 2);
+      c.drawLine(ex, ey, ex - Math.cos(ang + 0.6) * head, ey - Math.sin(ang + 0.6) * head, col, 2);
+      break;
+    }
+    case 'water_tank': {
+      c.fillRect(x, y, w, h, [18, 30, 48, 210]);
+      c.drawRectOutline(x, y, w, h, [184, 228, 250, 255]);
+      const waterTop = y + Math.round(h * 0.22);
+      for (let wx = x + 2; wx < x + w - 2; wx += 2) {
+        const wy = Math.round(waterTop + Math.sin(wx * 0.16 + t * 5) * 2);
+        c.fillRect(wx, wy, 2, Math.max(1, y + h - 2 - wy), col);
+        c.fillRect(wx, wy, 2, 2, [212, 248, 255, 225]);
+      }
+      for (let b = 0; b < 7; b += 1) {
+        const bx = x + 6 + ((b * 15 + Math.round(Math.sin(t * 3 + b) * 2)) % Math.max(8, Math.round(w - 12)));
+        const by = Math.round(y + h - 6 - ((t * 24 + b * 11) % Math.max(10, Math.round(h * 0.65))));
+        c.fillCircle(bx, by, 2, [225, 252, 255, 225]);
+      }
+      break;
+    }
+    case 'person': {
+      const exprRaw = (layer.label ?? '').toLowerCase();
+      const expr: PixelExpression =
+        exprRaw === 'shocked' || exprRaw === 'curious' || exprRaw === 'explaining' || exprRaw === 'thinking'
+          ? exprRaw
+          : 'explaining';
+      const pcx = Math.round(x + w / 2);
+      const pBaseY = Math.round(y + h);
+      const skin: RGBA = [248, 206, 172, 255];
+      const hair: RGBA = [54, 36, 26, 255];
+      c.fillEllipse(pcx, pBaseY + 2, 11, 3, [14, 16, 24, 110]);
+      c.fillRect(pcx - 6, pBaseY - 10, 5, 11, sec);
+      c.fillRect(pcx + 1, pBaseY - 10, 5, 11, sec);
+      c.fillRect(pcx - 8, pBaseY - 26, 16, 17, col);
+      c.drawRectOutline(pcx - 8, pBaseY - 26, 16, 17, outline);
+      const hx = pcx - 9;
+      const hy = pBaseY - 43;
+      c.fillRect(hx, hy, 18, 17, skin);
+      c.drawRectOutline(hx, hy, 18, 17, outline);
+      c.fillRect(hx - 1, hy - 3, 20, 6, hair);
+      c.fillRect(pcx - 5, hy + 7, 3, 3, [255, 255, 255, 255]);
+      c.fillRect(pcx + 2, hy + 7, 3, 3, [255, 255, 255, 255]);
+      c.fillRect(pcx - 4, hy + 8, 2, 2, outline);
+      c.fillRect(pcx + 3, hy + 8, 2, 2, outline);
+      const talking = Math.floor(t * 9) % 2 === 0;
+      c.fillRect(pcx - 3, hy + 12, 6, expr === 'shocked' || talking ? 3 : 1, outline);
+      if (expr === 'shocked') {
+        c.drawLine(pcx - 12, hy - 5, pcx - 8, hy - 2, [255, 232, 82, 255]);
+        c.drawLine(pcx + 12, hy - 5, pcx + 8, hy - 2, [255, 232, 82, 255]);
+      }
+      break;
+    }
+    case 'explosion': {
+      const r1 = Math.max(4, Math.round(r * (0.25 + localP * 1.15)));
+      const r2 = Math.max(2, Math.round(r1 * 0.65));
+      c.drawCircleOutline(x, y, r1, col, 2);
+      c.drawCircleOutline(x, y, r2, sec, 2);
+      if (localP < 0.45) {
+        c.fillCircle(x, y, Math.max(2, Math.round(r * 0.45 * (1 - localP))), [255, 252, 210, 240]);
+      }
+      for (let i = 0; i < 10; i += 1) {
+        const ang = (i / 10) * Math.PI * 2;
+        c.fillRect(x + Math.cos(ang) * r1 - 1, y + Math.sin(ang) * r1 - 1, 3, 3, i % 2 === 0 ? col : sec);
+      }
+      break;
+    }
+    case 'gauge': {
+      c.fillRect(x, y, w, h, [18, 24, 38, 235]);
+      c.drawRectOutline(x, y, w, h, [174, 196, 224, 255]);
+      const fillRatio = layer.growProgress === false ? 0.8 : Math.min(1, 0.15 + localP * 0.85);
+      if (h >= w) {
+        const fh = Math.max(2, Math.round((h - 4) * fillRatio));
+        c.fillRect(x + 2, y + h - 2 - fh, Math.max(2, w - 4), fh, fillRatio > 0.72 ? [255, 66, 66, 255] : col);
+      } else {
+        const fw = Math.max(2, Math.round((w - 4) * fillRatio));
+        c.fillRect(x + 2, y + 2, fw, Math.max(2, h - 4), fillRatio > 0.72 ? [255, 66, 66, 255] : col);
+      }
+      break;
+    }
+    case 'ship': {
+      c.fillRect(x + w * 0.46, y, 2, h * 0.65, darkenRgba(col, 0.7));
+      c.fillTriangle(x + w * 0.5, y + 2, x + w * 0.5, y + h * 0.58, x + w * 0.92, y + h * 0.54, sec);
+      c.fillRect(x, y + h * 0.6, w, h * 0.38, col);
+      c.drawRectOutline(x, y + h * 0.6, w, h * 0.38, outline);
+      break;
+    }
+    case 'building': {
+      c.fillRect(x, y, w, h, col);
+      c.drawRectOutline(x, y, w, h, outline);
+      for (let wy = y + 6; wy < y + h - 8; wy += 9) {
+        for (let wx = x + 5; wx < x + w - 7; wx += 8) {
+          const lit = (Math.round(wx + wy) + Math.floor(t * 2)) % 3 !== 0;
+          c.fillRect(wx, wy, 4, 5, lit ? sec : darkenRgba(col, 0.65));
+        }
+      }
+      break;
+    }
+    case 'planet': {
+      c.fillCircle(x, y, r + 3, [col[0], col[1], col[2], 90]);
+      c.fillCircle(x, y, r, col);
+      const drift = Math.round(Math.sin(t * 1.5) * (r * 0.25));
+      c.fillEllipse(x - r * 0.2 + drift, y - r * 0.15, r * 0.35, r * 0.22, sec);
+      c.fillEllipse(x + r * 0.22 + drift, y + r * 0.22, r * 0.28, r * 0.22, sec);
+      c.drawCircleOutline(x, y, r, outline);
+      break;
+    }
+    case 'computer': {
+      c.fillRect(x, y, w, h, col);
+      c.drawRectOutline(x, y, w, h, outline);
+      for (let row = 0; row < 4; row += 1) {
+        const sy = y + 5 + row * Math.max(6, Math.floor((h - 10) / 4));
+        for (let colIdx = 0; colIdx < 4; colIdx += 1) {
+          const on = (row * 3 + colIdx + Math.floor(t * 6)) % 2 === 0;
+          c.fillRect(
+            x + 5 + colIdx * Math.max(5, Math.floor((w - 10) / 4)),
+            sy,
+            3,
+            3,
+            on ? sec : darkenRgba(col, 0.55),
+          );
+        }
+      }
+      break;
+    }
+    case 'pyramid': {
+      c.fillTriangle(x, y + h, x + w, y + h, x + w * 0.5, y, col);
+      c.fillTriangle(x + w * 0.5, y, x + w, y + h, x + w * 0.68, y + h, sec);
+      for (let py = y + 10; py < y + h - 3; py += 7) {
+        c.fillRect(x + 4, py, w - 8, 1, [90, 62, 28, 70]);
+      }
+      break;
+    }
+    case 'coin': {
+      const spinW = Math.max(2, Math.abs(Math.cos(t * 4)) * r);
+      c.fillEllipse(x, y, spinW, r, col);
+      c.fillEllipse(x, y, Math.max(1, spinW * 0.6), r * 0.6, sec);
+      break;
+    }
+    case 'lightning': {
+      const tx2 = (layer.x2 ?? layer.x + 12) + shiftX;
+      const ty2 = (layer.y2 ?? layer.y + 40) + shiftY;
+      const mx = (x + tx2) / 2 + 6;
+      const my = (y + ty2) / 2;
+      c.drawLine(x, y, mx, my, col, 2);
+      c.drawLine(mx, my, tx2, ty2, col, 2);
+      break;
+    }
+    case 'volcano': {
+      // Volcanic mountain + smoking plume + optional lava glow
+      c.fillTriangle(x, y + h, x + w, y + h, x + w * 0.5, y + h * 0.15, col);
+      c.fillTriangle(x + w * 0.5, y + h * 0.15, x + w, y + h, x + w * 0.66, y + h, darkenRgba(col, 0.72));
+      c.fillRect(x + w * 0.42, y + h * 0.14, w * 0.16, 4, sec);
+      for (let s = 0; s < 4; s += 1) {
+        const sy = y + h * 0.1 - ((t * 16 + s * 9) % 28);
+        const sx = x + w * 0.5 + Math.sin(t * 2.5 + s) * 6;
+        c.fillCircle(sx, sy, 3 + (s % 2), [186, 192, 204, 185]);
+      }
+      break;
+    }
+  }
+  void category;
+}
+
+function drawCustomSceneSpec(
+  c: PixelCanvas,
+  spec: PixelSceneSpec,
+  t: number,
+  p: number,
+  category: Category,
+): void {
+  const skyRgba = spec.skyColors.map((hex) => hexToRgba(hex, 1));
+  const lastSky = skyRgba[skyRgba.length - 1] ?? ([24, 42, 82, 255] as RGBA);
+  // Paint full canvas with bottom sky color first so camera offset never exposes black borders
+  c.fillRect(-20, -20, CANVAS_W + 40, CANVAS_H + 40, lastSky, true);
+  const horizonY = spec.groundHorizonY ?? CANVAS_H;
+  c.drawSkyBands(skyRgba, Math.min(CANVAS_H + 16, horizonY + 12));
+
+  if (spec.groundColor && spec.groundHorizonY !== undefined) {
+    const gCol = hexToRgba(spec.groundColor, 1);
+    c.fillRect(-16, spec.groundHorizonY, CANVAS_W + 32, CANVAS_H + 32 - spec.groundHorizonY, gCol);
+    c.fillRect(-16, spec.groundHorizonY, CANVAS_W + 32, 3, darkenRgba(gCol, 1.2));
+  }
+
+  for (const layer of spec.layers) {
+    drawCustomPixelLayer(c, layer, t, p, category);
+  }
 }
 
 function computeCameraOffsets(
@@ -1342,20 +1757,43 @@ export async function renderPixelArtScene(
       const t = frame / PIXEL_FPS;
       const p = frame / Math.max(1, totalFrames - 1);
       const canvas = new PixelCanvas();
-      const { ox, oy } = computeCameraOffsets(motion, action, t, p);
-      canvas.offsetX = ox;
-      canvas.offsetY = oy;
 
-      drawSceneBackground(canvas, theme, t);
-      drawCenterAction(canvas, action, t, p);
+      if (input.customSpec) {
+        const { ox, oy } = computeCameraOffsets(motion, 'mechanism_gears', t, p);
+        let shakeX = 0;
+        let shakeY = 0;
+        const shakeStart = input.customSpec.screenShakeStart ?? 0.35;
+        if (input.customSpec.screenShake && p >= shakeStart) {
+          shakeX = Math.round(Math.sin(t * 46) * 2);
+          shakeY = Math.round(Math.cos(t * 54) * 2);
+        }
+        canvas.offsetX = ox + shakeX;
+        canvas.offsetY = oy + shakeY;
 
-      if (useRpgPortrait) {
-        drawRpgPortraitHud(canvas, input.category, expression, t);
+        drawCustomSceneSpec(canvas, input.customSpec, t, p, input.category);
+        drawRetroHudBanner(
+          canvas,
+          input.customSpec.hudLabel ?? input.overlayEmphasis,
+          t,
+          p,
+        );
       } else {
-        drawActiveWalkingCharacter(canvas, input.category, expression, t, walkSide);
+        const { ox, oy } = computeCameraOffsets(motion, action, t, p);
+        canvas.offsetX = ox;
+        canvas.offsetY = oy;
+
+        drawSceneBackground(canvas, theme, t);
+        drawCenterAction(canvas, action, t, p);
+
+        if (useRpgPortrait) {
+          drawRpgPortraitHud(canvas, input.category, expression, t);
+        } else {
+          drawActiveWalkingCharacter(canvas, input.category, expression, t, walkSide);
+        }
+
+        drawRetroHudBanner(canvas, input.overlayEmphasis, t, p);
       }
 
-      drawRetroHudBanner(canvas, input.overlayEmphasis, t, p);
       canvas.applySubtleScanlines();
 
       // Subtle white cut flash on first 2 frames for snappy scene entry
@@ -1399,5 +1837,6 @@ export async function renderPixelArtScene(
     theme,
     expression,
     action,
+    ...(input.customSpec ? { usedCustomSpec: true } : {}),
   };
 }

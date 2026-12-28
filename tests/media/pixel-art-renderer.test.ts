@@ -9,6 +9,7 @@ import {
   inferPixelSceneTheme,
   renderPixelArtScene,
 } from '../../src/media/pixel-art-renderer.js';
+import { sanitizePixelSceneSpec } from '../../src/media/pixel-spec-director.js';
 import { resolveFfprobeBin } from '../../src/media/ffmpeg.js';
 
 describe('8-bit procedural pixel-art renderer', () => {
@@ -76,6 +77,48 @@ describe('8-bit procedural pixel-art renderer', () => {
         mp4Path,
       ]).toString('utf8');
       expect(dims.trim()).toBe('1080,1920');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it('sanitizes and renders custom LLM-directed PixelSceneSpec with tailored sprites', async () => {
+    const spec = sanitizePixelSceneSpec(
+      {
+        skyColors: ['#102040', '#2b5ea8', 'invalid-color'],
+        hudLabel: 'CANTOS VIVOS',
+        screenShake: true,
+        screenShakeStart: 0.4,
+        layers: [
+          { kind: 'grid', x: 0, y: 50, w: 135, h: 140, color: '#243a5e' },
+          { kind: 'window_square', x: 38, y: 86, w: 58, h: 58, color: '#58a6ff', secondaryColor: '#98a6b8', pulseAmp: 3 },
+          { kind: 'arrow', x: 20, y: 68, x2: 36, y2: 84, color: '#ff3b3b', growProgress: true },
+          { kind: 'crack', x: 38, y: 86, x2: 56, y2: 104, color: '#ff3b3b', appearAt: 0.35, growProgress: true },
+          { kind: 'unknown_kind_filtered_out', x: 0, y: 0, color: '#ffffff' },
+        ],
+      },
+      'FALLBACK',
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.skyColors).toEqual(['#102040', '#2b5ea8']);
+    expect(spec!.layers).toHaveLength(4);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'casulo-pixel-llm-'));
+    try {
+      const mp4Path = path.join(tmpDir, 'custom.mp4');
+      const pngPath = path.join(tmpDir, 'custom.png');
+      const out = await renderPixelArtScene({
+        outputMp4Path: mp4Path,
+        previewPngPath: pngPath,
+        durationSec: 1.5,
+        visualPrompt: 'Square window stress test',
+        category: 'ciencia',
+        sceneIndex: 7,
+        customSpec: spec,
+      });
+      expect(out.usedCustomSpec).toBe(true);
+      expect(fs.existsSync(mp4Path)).toBe(true);
+      expect(fs.statSync(mp4Path).size).toBeGreaterThan(2_000);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

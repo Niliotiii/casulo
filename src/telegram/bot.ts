@@ -8,6 +8,7 @@ import type { PipelineScheduler } from '../orchestrator/scheduler.js';
 import type { ArtifactStore } from '../storage/artifacts.js';
 import {
   convertUsdToBrl,
+  estimateCostUsd,
   estimateFalVideoCostUsd,
   formatBrl,
   formatUsdAndBrl,
@@ -37,7 +38,7 @@ export interface TelegramBotDeps {
     PipelineOrchestrator,
     'startManualRun' | 'approveAndPublishRun' | 'reviseRun' | 'discardRun' | 'retryFailedRun'
   > &
-    Partial<Pick<PipelineOrchestrator, 'animateHookAndResubmit'>>;
+    Partial<Pick<PipelineOrchestrator, 'animateHookAndResubmit' | 'animateAllScenesAndResubmit'>>;
   scheduler: Pick<PipelineScheduler, 'pause' | 'resume' | 'isPaused'>;
   syncYouTubeStats?: () => Promise<unknown>;
   bot?: Bot;
@@ -145,11 +146,17 @@ function parseDurationToken(token: string): number | null {
   return null;
 }
 
+function parseAnimateToken(token: string): boolean {
+  const norm = token.trim().toLowerCase();
+  return norm === 'animar' || norm === 'animado' || norm === 'full' || norm === 'video';
+}
+
 function parseGerarArgs(raw: string): {
   category?: Category;
   customTopic?: string;
   visualStyle?: VisualStyle;
   targetDurationSec?: number;
+  animateAll?: boolean;
 } {
   let remaining = raw.trim();
   if (!remaining) {
@@ -159,9 +166,10 @@ function parseGerarArgs(raw: string): {
   let category: Category | undefined;
   let visualStyle: VisualStyle | undefined;
   let targetDurationSec: number | undefined;
+  let animateAll = false;
 
-  // Peel up to 3 leading modifier tokens (category, visual style, duration) in any order
-  for (let i = 0; i < 3 && remaining; i += 1) {
+  // Peel up to 4 leading modifier tokens (category, visual style, duration, animar) in any order
+  for (let i = 0; i < 4 && remaining; i += 1) {
     const match = /^([^\s:–—-]+)(?:[\s:–—-]+([\s\S]+))?$/.exec(remaining);
     if (!match || !match[1]) {
       break;
@@ -187,6 +195,11 @@ function parseGerarArgs(raw: string): {
       remaining = rest;
       continue;
     }
+    if (!animateAll && parseAnimateToken(token)) {
+      animateAll = true;
+      remaining = rest;
+      continue;
+    }
     break;
   }
 
@@ -195,6 +208,7 @@ function parseGerarArgs(raw: string): {
     ...(remaining ? { customTopic: remaining } : {}),
     ...(visualStyle ? { visualStyle } : {}),
     ...(targetDurationSec !== undefined ? { targetDurationSec } : {}),
+    ...(animateAll ? { animateAll: true } : {}),
   };
 }
 
@@ -333,7 +347,7 @@ function getHelpText(): string {
   return [
     '📋 Comandos disponíveis:',
     '• /comandos (ou /ajuda, /help) — lista todos os comandos disponíveis',
-    '• /gerar [2d|8bit|minimal|3d] [30s|60s] [categoria] [tema] — gera Short agora (ex.: /gerar 3d Como a bomba de gasolina desarma?, /gerar minimal historia: A história que parece dorama)',
+    '• /gerar [2d|8bit|minimal|3d] [animar] [30s|60s] [categoria] [tema] — gera Short agora (ex.: /gerar 3d animar Como a bomba de gasolina desarma?, /gerar minimal historia: A história que parece dorama)',
     '• /fila [categoria] <tema/contexto> — coloca um tema na fila para o próximo agendamento (use /fila para ver, /fila remover <id> ou /fila limpar)',
     '• /status — mostra fila de temas, pendentes, falhas, publicados e agendador',
     '• /views (ou /ranking) — ranking de views dos vídeos publicados (maior → menor)',
@@ -378,11 +392,13 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
 
   bot.command('gerar', async (ctx) => {
     const rawArg = typeof ctx.match === 'string' ? ctx.match.trim() : '';
-    const { category, customTopic, visualStyle, targetDurationSec } = parseGerarArgs(rawArg);
+    const { category, customTopic, visualStyle, targetDurationSec, animateAll } =
+      parseGerarArgs(rawArg);
 
     const tags = [
       category,
       visualStyle ? VISUAL_STYLE_LABELS[visualStyle] : undefined,
+      animateAll ? '100% Animado IA' : undefined,
       targetDurationSec ? `~${targetDurationSec}s` : undefined,
     ].filter((x): x is string => Boolean(x));
     const tagStr = tags.length > 0 ? ` (${tags.join(', ')})` : '';
@@ -394,11 +410,13 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
     await ctx.reply(statusMsg);
 
     try {
-      const hasOpts = visualStyle !== undefined || targetDurationSec !== undefined;
+      const hasOpts =
+        visualStyle !== undefined || targetDurationSec !== undefined || animateAll === true;
       const run = hasOpts
         ? await orchestrator.startManualRun(category, customTopic, {
             visualStyle,
             targetDurationSec,
+            ...(animateAll ? { animateAll: true } : {}),
           })
         : await orchestrator.startManualRun(category, customTopic);
       if (run.status !== 'AWAITING_APPROVAL') {
@@ -735,6 +753,42 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
       return;
     }
 
+    if (action === 'animate_all') {
+      if (pendingRevisionRunId === runId) {
+        pendingRevisionRunId = null;
+      }
+      if (!orchestrator.animateAllScenesAndResubmit) {
+        await ctx.answerCallbackQuery({ text: 'Ação indisponível nesta instância.' });
+        return;
+      }
+      const existingRun = repo.getRun(runId);
+      if (existingRun && existingRun.status !== 'AWAITING_APPROVAL') {
+        await ctx.answerCallbackQuery({ text: `Execução #${runId} não está aguardando aprovação.` });
+        return;
+      }
+      await ctx.answerCallbackQuery({ text: 'Animando todas as cenas com IA...' });
+      await ctx.reply(
+        `🎬 Animando TODAS as cenas de #${runId} em paralelo com vídeo IA (Modal/GPU). Pode levar ~3–5 min; a nova prévia chegará automaticamente...`,
+      );
+      try {
+        const updated = await orchestrator.animateAllScenesAndResubmit(runId);
+        if (updated.status !== 'AWAITING_APPROVAL') {
+          await ctx.reply(
+            `🎬 Todas as cenas de #${runId} animadas (v${updated.version} — status: ${updated.status}).`,
+          );
+        }
+      } catch (err) {
+        if (wasOwnerNotified(err)) {
+          return;
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        await ctx.reply(
+          `❌ Falha ao animar todas as cenas de #${runId}: ${truncateText(message, 600)}`,
+        );
+      }
+      return;
+    }
+
     if (action === 'animate_hook') {
       if (pendingRevisionRunId === runId) {
         pendingRevisionRunId = null;
@@ -949,35 +1003,64 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
       estimatedCostUsd: run.estimatedCostUsd,
     });
 
+    const hasModalVideo =
+      config.videoProvider !== 'fal' && Boolean(config.modalVideoUrl && config.modalApiToken);
+    const hasAnyVideoAnimator = hasModalVideo || Boolean(config.falApiKey);
+    const totalScenesCount = script?.scenes?.length ?? 0;
+    const remainingStaticScenes = Math.max(0, totalScenesCount - aiClipCount);
+
     const canAnimateHookStage1 =
       aiClipCount === 0 &&
-      Boolean(config.falApiKey) &&
+      hasAnyVideoAnimator &&
       Boolean(orchestrator.animateHookAndResubmit);
+    const canAnimateAll =
+      remainingStaticScenes > 0 &&
+      hasAnyVideoAnimator &&
+      Boolean(orchestrator.animateAllScenesAndResubmit);
+
+    const unitClipCostUsd = hasModalVideo
+      ? estimateCostUsd('modal_video_clip', 1)
+      : estimateFalVideoCostUsd(
+          run.overridesJson?.videoModel ?? config.falVideoModel,
+          resolveFalBilledDurationSec(
+            run.overridesJson?.videoModel ?? config.falVideoModel,
+            config.falVideoDurationSec ?? 3.5,
+            config.falVideoDurationSec ?? 3.5,
+          ),
+          config.falVideoResolution ?? '768P',
+        );
+
     const keyboard = new InlineKeyboard();
     if (canAnimateHookStage1) {
-      const hookModel = run.overridesJson?.videoModel ?? config.falVideoModel;
-      const hookDur = resolveFalBilledDurationSec(
-        hookModel,
-        config.falVideoDurationSec ?? 3.5,
-        config.falVideoDurationSec ?? 3.5,
-      );
-      const hookRes = config.falVideoResolution ?? '768P';
       const maxHooks = Math.max(1, config.maxHybridAiScenes ?? 1);
       const markedCount = (script?.scenes ?? []).filter((scene) => scene.animateWithAi).length;
       const hookCount = Math.min(maxHooks, Math.max(1, markedCount));
-      const hookCostUsd = estimateFalVideoCostUsd(hookModel, hookDur, hookRes) * hookCount;
-      const hookBrl = formatBrl(convertUsdToBrl(hookCostUsd));
+      const hookBrl = formatBrl(convertUsdToBrl(unitClipCostUsd * hookCount));
       keyboard
         .text('✅ Publicar (2.5D)', `approve:${run.id}`)
         .row()
         .text(`✨ Animar gancho IA (+${hookBrl})`, `animate_hook:${run.id}`)
-        .row()
+        .row();
+      if (canAnimateAll) {
+        const allBrl = formatBrl(convertUsdToBrl(unitClipCostUsd * remainingStaticScenes));
+        const providerTag = hasModalVideo ? 'Modal' : 'IA';
+        keyboard
+          .text(`🎬 Animar TUDO ${providerTag} (+${allBrl})`, `animate_all:${run.id}`)
+          .row();
+      }
+      keyboard
         .text('✏️ Reprovar / Ajustar', `revise:${run.id}`)
         .text('🗑️ Descartar', `discard:${run.id}`);
     } else {
+      keyboard.text('✅ Aprovar e Publicar', `approve:${run.id}`).row();
+      if (canAnimateAll) {
+        const allBrl = formatBrl(convertUsdToBrl(unitClipCostUsd * remainingStaticScenes));
+        const providerTag = hasModalVideo ? 'Modal' : 'IA';
+        keyboard
+          .text(`🎬 Animar restante ${providerTag} (+${allBrl})`, `animate_all:${run.id}`)
+          .row();
+      }
       keyboard
-        .text('✅ Aprovar e Publicar', `approve:${run.id}`)
-        .row()
         .text('✏️ Reprovar / Ajustar', `revise:${run.id}`)
         .text('🗑️ Descartar', `discard:${run.id}`);
     }

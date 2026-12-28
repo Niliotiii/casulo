@@ -17,7 +17,8 @@ import {
 import { PipelineOrchestrator } from './orchestrator/pipeline.js';
 import { PipelineScheduler } from './orchestrator/scheduler.js';
 import { FalCutoutProvider } from './providers/fal-cutout.js';
-import { FalVideoAnimator } from './providers/fal-video.js';
+import { FalVideoAnimator, type VideoAnimator } from './providers/fal-video.js';
+import { ModalVideoAnimator } from './providers/modal-video.js';
 import { GeminiProvider } from './providers/gemini.js';
 import { GeminiTtsProvider } from './providers/tts.js';
 import { YouTubePublisher } from './providers/youtube.js';
@@ -148,13 +149,30 @@ async function bootstrap(): Promise<void> {
     clientSecret: config.youtubeClientSecret,
     refreshToken: config.youtubeRefreshToken,
   });
-  const videoAnimator = config.falApiKey
-    ? new FalVideoAnimator(config.falApiKey, {
-        defaultModel: config.falVideoModel,
-        defaultResolution: config.falVideoResolution,
-        defaultDurationSec: config.falVideoDurationSec,
-      })
-    : null;
+  const hasModalVideo = Boolean(config.modalVideoUrl && config.modalApiToken);
+  const useModalVideo =
+    config.videoProvider === 'modal' || (config.videoProvider === 'auto' && hasModalVideo);
+
+  let videoAnimator: VideoAnimator | null = null;
+  if (useModalVideo && hasModalVideo) {
+    videoAnimator = new ModalVideoAnimator({
+      baseUrl: config.modalVideoUrl!,
+      apiToken: config.modalApiToken!,
+      defaultResolution: config.falVideoResolution,
+      defaultDurationSec: config.falVideoDurationSec,
+      defaultSteps: config.modalVideoSteps,
+    });
+    console.log(
+      `[casulo] Video animator: modal-video (${videoAnimator.defaultModel}, steps=${config.modalVideoSteps}, concurrency=${config.modalVideoConcurrency})`,
+    );
+  } else if (config.falApiKey) {
+    videoAnimator = new FalVideoAnimator(config.falApiKey, {
+      defaultModel: config.falVideoModel,
+      defaultResolution: config.falVideoResolution,
+      defaultDurationSec: config.falVideoDurationSec,
+    });
+    console.log(`[casulo] Video animator: fal-video (${config.falVideoModel})`);
+  }
   const cutoutProvider =
     config.falApiKey && config.enable25dParallax ? new FalCutoutProvider(config.falApiKey) : null;
 

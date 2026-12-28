@@ -176,7 +176,7 @@ export class PipelineOrchestrator {
   async startManualRun(
     category?: Category,
     customTopic?: string,
-    opts?: { visualStyle?: VisualStyle; targetDurationSec?: number },
+    opts?: { visualStyle?: VisualStyle; targetDurationSec?: number; animateAll?: boolean },
   ): Promise<RunRecord> {
     const slotKey = `manual:${new Date().toISOString()}`;
     return this.executeNewRun({
@@ -186,6 +186,7 @@ export class PipelineOrchestrator {
       customTopic,
       visualStyle: opts?.visualStyle,
       targetDurationSec: opts?.targetDurationSec,
+      animateAll: opts?.animateAll,
     });
   }
 
@@ -299,35 +300,70 @@ export class PipelineOrchestrator {
     }
   }
 
+  private hasVideoAnimatorConfigured(): boolean {
+    const cfg = this.deps.config;
+    const hasModal = Boolean(cfg.modalVideoUrl && cfg.modalApiToken);
+    if (cfg.videoProvider === 'modal') {
+      return hasModal;
+    }
+    if (cfg.videoProvider === 'fal') {
+      return Boolean(cfg.falApiKey);
+    }
+    return hasModal || Boolean(cfg.falApiKey);
+  }
+
   async animateHookAndResubmit(runId: string): Promise<RunRecord> {
-    if (!this.deps.config.falApiKey) {
-      throw new Error('FAL_API_KEY não está configurada; não é possível animar o gancho com IA.');
+    return this.animateScenesAndResubmit(runId, 'hook');
+  }
+
+  async animateAllScenesAndResubmit(runId: string): Promise<RunRecord> {
+    return this.animateScenesAndResubmit(runId, 'all');
+  }
+
+  private async animateScenesAndResubmit(
+    runId: string,
+    mode: 'hook' | 'all',
+  ): Promise<RunRecord> {
+    if (!this.hasVideoAnimatorConfigured()) {
+      throw new Error(
+        'Nenhum animador de vídeo está configurado (configure MODAL_VIDEO_URL/MODAL_API_TOKEN ou FAL_API_KEY).',
+      );
     }
 
     const existing = this.requireRun(runId);
     if (existing.status !== 'AWAITING_APPROVAL') {
       throw new Error(
-        `Cannot animate hook for run "${runId}" in status ${existing.status}; only AWAITING_APPROVAL runs can be animated`,
+        `Cannot animate ${mode === 'all' ? 'all scenes' : 'hook'} for run "${runId}" in status ${existing.status}; only AWAITING_APPROVAL runs can be animated`,
       );
     }
 
     const script = await this.deps.store.readJson<ScriptStoryboard>(runId, 'script.json');
     const sortedScenes = selectScenes(script.scenes);
     if (sortedScenes.length === 0) {
-      throw new Error(`Cannot animate hook for run "${runId}": script.json has no scenes`);
+      throw new Error(`Cannot animate run "${runId}": script.json has no scenes`);
     }
 
-    const maxHooks = Math.max(1, this.deps.config.maxHybridAiScenes);
-    const markedScenes = sortedScenes.filter((scene) => scene.animateWithAi);
-    const candidateScenes = (markedScenes.length > 0 ? markedScenes : [sortedScenes[0]!]).slice(
-      0,
-      maxHooks,
-    );
+    let candidateScenes: ScenePlan[];
+    if (mode === 'all') {
+      candidateScenes = sortedScenes;
+    } else {
+      const maxHooks = Math.max(1, this.deps.config.maxHybridAiScenes);
+      const markedScenes = sortedScenes.filter((scene) => scene.animateWithAi);
+      candidateScenes = (markedScenes.length > 0 ? markedScenes : [sortedScenes[0]!]).slice(
+        0,
+        maxHooks,
+      );
+    }
+
     const targetScenes = candidateScenes.filter(
       (scene) => !this.deps.store.exists(this.deps.store.getScenePath(runId, scene.index, 'mp4')),
     );
     if (targetScenes.length === 0) {
-      throw new Error(`O gancho da execução "${runId}" já está animado com vídeo IA.`);
+      throw new Error(
+        mode === 'all'
+          ? `Todas as cenas da execução "${runId}" já estão animadas com vídeo IA.`
+          : `O gancho da execução "${runId}" já está animado com vídeo IA.`,
+      );
     }
 
     const claimed = this.deps.repo.transitionRunStatus(
@@ -339,7 +375,7 @@ export class PipelineOrchestrator {
     if (!claimed) {
       const current = this.requireRun(runId);
       throw new Error(
-        `Cannot animate hook for run "${runId}" in status ${current.status}; only AWAITING_APPROVAL runs can be animated`,
+        `Cannot animate ${mode === 'all' ? 'all scenes' : 'hook'} for run "${runId}" in status ${current.status}; only AWAITING_APPROVAL runs can be animated`,
       );
     }
 
@@ -360,7 +396,10 @@ export class PipelineOrchestrator {
 
       const revisionPlan: RevisionPlan = {
         target: 'scenes_only',
-        rationale: 'Estágio 2: animar cena(s) de gancho com vídeo IA reutilizando a imagem aprovada.',
+        rationale:
+          mode === 'all'
+            ? `Animação completa: animar ${targetIndices.length} cena(s) com vídeo IA reutilizando as imagens aprovadas.`
+            : 'Estágio 2: animar cena(s) de gancho com vídeo IA reutilizando a imagem aprovada.',
         sceneIndices: targetIndices,
         overrides: { animateAi: true },
       };
@@ -368,7 +407,10 @@ export class PipelineOrchestrator {
       const pending: PendingRevisionState = {
         targetVersion: nextVersion,
         plan: revisionPlan,
-        feedbackText: 'Animar gancho com vídeo IA (Estágio 2)',
+        feedbackText:
+          mode === 'all'
+            ? 'Animar todas as cenas com vídeo IA'
+            : 'Animar gancho com vídeo IA (Estágio 2)',
         completedStages: [],
         completedSceneIndices: [],
         reuseExistingImage: true,
@@ -867,6 +909,7 @@ export class PipelineOrchestrator {
     excludeTopicIds?: string[];
     visualStyle?: VisualStyle;
     targetDurationSec?: number;
+    animateAll?: boolean;
   }): Promise<RunRecord> {
     const recentStylesBeforeRun = this.deps.repo.listRecentVisualStyles(8);
     const resolvedTargetDurationSec = this.resolveTargetDurationSec(params.targetDurationSec);
@@ -902,6 +945,7 @@ export class PipelineOrchestrator {
         ...(run.overridesJson ?? {}),
         visualStyle: resolvedVisualStyle,
         targetDurationSec: resolvedTargetDurationSec,
+        ...(params.animateAll ? { animateAi: true } : {}),
       };
 
       this.deps.repo.updateRun(runId, {
@@ -971,49 +1015,73 @@ export class PipelineOrchestrator {
   ): Promise<GenerateSceneVisualOutput[]> {
     const runRecord = this.deps.repo.getRun(runId);
     const visualStyle = overrides.visualStyle;
-    const results: GenerateSceneVisualOutput[] = [];
     const hybridAllowed =
       overrides.animateAi === undefined &&
       this.deps.config.hybridAiVideoEnabled &&
       !this.deps.config.deferAiVideoToApproval &&
-      Boolean(this.deps.config.falApiKey);
+      this.hasVideoAnimatorConfigured();
     const maxHybrid = this.deps.config.maxHybridAiScenes;
     let hybridUsed = 0;
 
-    for (const scene of scenes) {
+    const plannedCalls = scenes.map((scene) => {
       let animateAi: boolean | undefined = overrides.animateAi;
       if (animateAi === undefined && hybridAllowed && scene.animateWithAi && hybridUsed < maxHybrid) {
         animateAi = true;
         hybridUsed += 1;
       }
+      return { scene, animateAi };
+    });
 
-      const output = await this.deps.mcp.callTool<GenerateSceneVisualOutput>(
-        'generate_scene_visual',
-        {
-          runId,
-          sceneIndex: scene.index,
-          visualPrompt: scene.visualPrompt,
-          ...(scene.motionPrompt ? { motionPrompt: scene.motionPrompt } : {}),
-          aspectRatio: '9:16',
-          durationSec: animateAi ? this.deps.config.falVideoDurationSec : scene.durationSec,
-          ...(reuseExistingImage ? { reuseExistingImage: true } : {}),
-          ...(overrides.imageModel ? { imageModel: overrides.imageModel } : {}),
-          ...(animateAi !== undefined ? { animateAi } : {}),
-          ...(overrides.videoModel ? { videoModel: overrides.videoModel } : {}),
-          ...(visualStyle ? { visualStyle } : {}),
-          ...(runRecord?.category ? { category: runRecord.category } : {}),
-          ...(runRecord?.topic ? { topic: runRecord.topic } : {}),
-          ...(scene.narrationExcerpt ? { narrationExcerpt: scene.narrationExcerpt } : {}),
-          ...(scene.cameraMotion ? { cameraMotion: scene.cameraMotion } : {}),
-          ...(scene.overlayEmphasis ? { overlayEmphasis: scene.overlayEmphasis } : {}),
-          ...(scene.pixelScene ? { pixelScene: scene.pixelScene } : {}),
-          ...(scene.pixelExpression ? { pixelExpression: scene.pixelExpression } : {}),
-          ...(scene.pixelAction ? { pixelAction: scene.pixelAction } : {}),
-        },
-      );
-      results.push(output);
-      onSceneComplete?.(scene.index);
-    }
+    const animatedCount = plannedCalls.filter((item) => item.animateAi === true).length;
+    const isModalActive =
+      this.deps.config.videoProvider !== 'fal' &&
+      Boolean(this.deps.config.modalVideoUrl && this.deps.config.modalApiToken);
+    const concurrency =
+      animatedCount > 1
+        ? isModalActive
+          ? Math.max(1, this.deps.config.modalVideoConcurrency ?? 4)
+          : 2
+        : 1;
+
+    const results: GenerateSceneVisualOutput[] = new Array(plannedCalls.length);
+    let nextIdx = 0;
+
+    const runWorker = async (): Promise<void> => {
+      while (true) {
+        const myIdx = nextIdx++;
+        if (myIdx >= plannedCalls.length) return;
+        const { scene, animateAi } = plannedCalls[myIdx]!;
+        const output = await this.deps.mcp.callTool<GenerateSceneVisualOutput>(
+          'generate_scene_visual',
+          {
+            runId,
+            sceneIndex: scene.index,
+            visualPrompt: scene.visualPrompt,
+            ...(scene.motionPrompt ? { motionPrompt: scene.motionPrompt } : {}),
+            aspectRatio: '9:16',
+            durationSec: animateAi ? this.deps.config.falVideoDurationSec : scene.durationSec,
+            ...(reuseExistingImage ? { reuseExistingImage: true } : {}),
+            ...(overrides.imageModel ? { imageModel: overrides.imageModel } : {}),
+            ...(animateAi !== undefined ? { animateAi } : {}),
+            ...(overrides.videoModel ? { videoModel: overrides.videoModel } : {}),
+            ...(visualStyle ? { visualStyle } : {}),
+            ...(runRecord?.category ? { category: runRecord.category } : {}),
+            ...(runRecord?.topic ? { topic: runRecord.topic } : {}),
+            ...(scene.narrationExcerpt ? { narrationExcerpt: scene.narrationExcerpt } : {}),
+            ...(scene.cameraMotion ? { cameraMotion: scene.cameraMotion } : {}),
+            ...(scene.overlayEmphasis ? { overlayEmphasis: scene.overlayEmphasis } : {}),
+            ...(scene.pixelScene ? { pixelScene: scene.pixelScene } : {}),
+            ...(scene.pixelExpression ? { pixelExpression: scene.pixelExpression } : {}),
+            ...(scene.pixelAction ? { pixelAction: scene.pixelAction } : {}),
+          },
+        );
+        results[myIdx] = output;
+        onSceneComplete?.(scene.index);
+      }
+    };
+
+    const workerCount = Math.min(concurrency, Math.max(1, plannedCalls.length));
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
     return results;
   }
 

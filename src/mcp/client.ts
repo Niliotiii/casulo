@@ -79,7 +79,7 @@ function extractTextFromContent(content: unknown): string {
   return parts.join('\n');
 }
 
-const DEFAULT_TOOL_TIMEOUT_MS = 300_000;
+const DEFAULT_TOOL_TIMEOUT_MS = 540_000;
 
 export class InternalMcpClient {
   private readonly options: InternalMcpClientOptions;

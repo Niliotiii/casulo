@@ -16,12 +16,21 @@ export interface AnimateImageInput {
   model?: string;
 }
 
+export interface VideoAnimationResult {
+  buffer: Buffer;
+  modelUsed?: string;
+  estimatedCostUsd?: number;
+  durationSec?: number;
+}
+
 export interface VideoAnimator {
   readonly name: string;
+  readonly costTool?: 'fal_video' | 'modal_video';
   readonly defaultModel?: string;
   readonly defaultResolution?: FalVideoResolution;
   readonly defaultDurationSec?: number;
   animateImage(input: AnimateImageInput): Promise<Buffer>;
+  animateImageWithMeta?(input: AnimateImageInput): Promise<VideoAnimationResult>;
 }
 
 export interface FalVideoAnimatorOptions {

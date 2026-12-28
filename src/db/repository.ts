@@ -49,6 +49,7 @@ const TOOL_LABELS: Record<CostTool, string> = {
   groq_whisper: 'Groq Whisper',
   fal_cutout: 'fal.ai BiRefNet 2.5D',
   fal_video: 'fal.ai Vídeo IA',
+  modal_video: 'Modal GPU (Wan 2.2)',
   pixel_code: '8-bit Procedural (Código)',
   legacy: 'Legado',
 };

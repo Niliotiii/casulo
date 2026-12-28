@@ -1014,12 +1014,12 @@ describe('Telegram bot, webhook security, and HTTP entrypoint', () => {
       updatedAt: new Date().toISOString(),
     });
     await h.controller.bot.handleUpdate(
-      textUpdate(1002, OWNER_CHAT_ID, '/gerar 3d Como a bomba de gasolina desarma?'),
+      textUpdate(1002, OWNER_CHAT_ID, '/gerar 3d animar Como a bomba de gasolina desarma?'),
     );
     expect(h.orchestrator.startManualRun).toHaveBeenCalledWith(
       undefined,
       'Como a bomba de gasolina desarma?',
-      { visualStyle: 'cutaway_3d', targetDurationSec: undefined },
+      { visualStyle: 'cutaway_3d', targetDurationSec: undefined, animateAll: true },
     );
 
     // Populate runs across both styles + formats and test /estrategia

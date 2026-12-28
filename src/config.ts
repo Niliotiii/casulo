@@ -55,6 +55,20 @@ const envSchema = z.object({
   GEMINI_API_KEY: z.string().min(1, 'GEMINI_API_KEY is required'),
   GROQ_API_KEY: optionalString(),
   FAL_API_KEY: optionalString(),
+  VIDEO_PROVIDER: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() !== '' ? value.trim().toLowerCase() : undefined),
+    z.enum(['auto', 'fal', 'modal']).default('auto'),
+  ),
+  MODAL_VIDEO_URL: optionalString(),
+  MODAL_API_TOKEN: optionalString(),
+  MODAL_VIDEO_STEPS: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().min(10).max(40).default(22),
+  ),
+  MODAL_VIDEO_CONCURRENCY: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().min(1).max(6).default(4),
+  ),
   FAL_VIDEO_MODEL: z.preprocess(
     emptyToUndefined,
     z.string().min(1).default('minimax/h3-max-turbo/image-to-video'),
@@ -120,6 +134,11 @@ export interface AppConfig {
   geminiApiKey: string;
   groqApiKey?: string;
   falApiKey?: string;
+  videoProvider: 'auto' | 'fal' | 'modal';
+  modalVideoUrl?: string;
+  modalApiToken?: string;
+  modalVideoSteps: number;
+  modalVideoConcurrency: number;
   falVideoModel: string;
   falVideoResolution: '480P' | '768P' | '1080P';
   falVideoDurationSec: number;
@@ -160,6 +179,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     geminiApiKey: parsed.GEMINI_API_KEY,
     groqApiKey: parsed.GROQ_API_KEY,
     falApiKey: parsed.FAL_API_KEY,
+    videoProvider: parsed.VIDEO_PROVIDER,
+    modalVideoUrl: parsed.MODAL_VIDEO_URL,
+    modalApiToken: parsed.MODAL_API_TOKEN,
+    modalVideoSteps: parsed.MODAL_VIDEO_STEPS,
+    modalVideoConcurrency: parsed.MODAL_VIDEO_CONCURRENCY,
     falVideoModel: parsed.FAL_VIDEO_MODEL,
     falVideoResolution: parsed.FAL_VIDEO_RESOLUTION,
     falVideoDurationSec: parsed.FAL_VIDEO_DURATION_SEC,

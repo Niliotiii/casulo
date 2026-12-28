@@ -140,29 +140,39 @@ export async function generateSceneVisual(
   let estimatedCostUsd = imageCostUsd;
 
   if (input.animateAi) {
-    const resolvedVideoModel = input.videoModel ?? deps.videoAnimator!.defaultModel;
+    const animator = deps.videoAnimator!;
+    const resolvedVideoModel = input.videoModel ?? animator.defaultModel;
     const billedDurationSec = resolveFalBilledDurationSec(
       resolvedVideoModel,
       input.durationSec,
-      deps.videoAnimator!.defaultDurationSec,
+      animator.defaultDurationSec,
     );
-    const videoBuffer = await deps.videoAnimator!.animateImage({
+    const animateReq = {
       imagePath,
       prompt: input.motionPrompt?.trim() || input.visualPrompt,
       ...(input.durationSec !== undefined ? { durationSec: input.durationSec } : {}),
       ...(input.videoModel ? { model: input.videoModel } : {}),
-    });
+    };
+    const metaResult = animator.animateImageWithMeta
+      ? await animator.animateImageWithMeta(animateReq)
+      : { buffer: await animator.animateImage(animateReq) };
 
     const videoPath = deps.store.getScenePath(input.runId, input.sceneIndex, 'mp4');
-    await fs.promises.writeFile(videoPath, videoBuffer);
+    await fs.promises.writeFile(videoPath, metaResult.buffer);
     await fs.promises.rm(fgPath, { force: true });
 
-    const videoModelLabel = resolvedVideoModel ?? deps.videoAnimator!.name;
-    const videoCostUsd = estimateFalVideoCostUsd(
-      videoModelLabel,
-      billedDurationSec,
-      deps.videoAnimator!.defaultResolution,
-    );
+    const videoModelLabel = metaResult.modelUsed ?? resolvedVideoModel ?? animator.name;
+    const videoTool = animator.costTool ?? 'fal_video';
+    const videoCostUsd =
+      metaResult.estimatedCostUsd !== undefined && Number.isFinite(metaResult.estimatedCostUsd)
+        ? metaResult.estimatedCostUsd
+        : videoTool === 'modal_video'
+          ? estimateCostUsd('modal_video_clip', 1)
+          : estimateFalVideoCostUsd(
+              videoModelLabel,
+              billedDurationSec,
+              animator.defaultResolution,
+            );
     estimatedCostUsd = Number((imageCostUsd + videoCostUsd).toFixed(6));
     if (!reusedImage) {
       deps.repo.recordCostEvent({
@@ -176,7 +186,7 @@ export async function generateSceneVisual(
     deps.repo.recordCostEvent({
       runId: input.runId,
       stage: 'animacao_ia',
-      tool: 'fal_video',
+      tool: videoTool,
       model: videoModelLabel,
       amountUsd: videoCostUsd,
     });

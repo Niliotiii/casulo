@@ -301,6 +301,7 @@ function buildScriptPrompt(params: {
     ...durationGuidance,
     '- SINCRONIA EXATA ÁUDIO ↔ CENA (OBRIGATÓRIO em TODA cena): preencha "narrationExcerpt" com a cópia literal e contígua do trecho de "narrationText" falado durante aquela cena. A Cena 1 DEVE começar pela primeiríssima palavra do narrationText (o gancho inicial), e a soma dos narrationExcerpt de todas as cenas em ordem 1..N deve cobrir 100% do narrationText sem pular a abertura nem deixar buracos. O visualPrompt de cada cena DEVE ilustrar exatamente o seu narrationExcerpt.',
     '- CONTINUIDADE DE MUNDO E CÂMERA (CRÍTICO): mantenha a mesma paleta de cores, o mesmo cenário/mundo e o mesmo objeto ou personagem central entre cenas consecutivas, variando o enquadramento em progressão natural (plano aberto → plano médio → close-up expressivo → corte interno/detalhe) em vez de pular para imagens soltas desconexas.',
+    '- MOTION PROMPT EM TODA CENA (OBRIGATÓRIO para vídeo 100% animado): preencha "motionPrompt" em inglês em TODAS as cenas (1..N) descrevendo UMA ÚNICA micro-ação física concreta que dure ~3,5s animando EXCLUSIVAMENTE elementos já presentes no visualPrompt + UM único movimento de câmera suave e contínuo, sem cortes nem objetos inventados.',
     `- titleCard: manchete curtíssima de 2 a 5 palavras em CAIXA ALTA para aparecer no topo nos primeiros 2 segundos ${titleCardExamples}.`,
     ...visualDirection,
     '- cameraMotion deve ser variado entre: zoom_in, zoom_out, pan_left, pan_right, diagonal_drift.',

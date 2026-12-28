@@ -8,6 +8,7 @@ export const COST_TABLE_USD = {
   groq_whisper: 0,
   fal_cutout_25d: 0.0015,
   fal_video_clip: 0.15,
+  modal_video_clip: 0.068,
 } as const;
 
 export type CostEventKind = keyof typeof COST_TABLE_USD;

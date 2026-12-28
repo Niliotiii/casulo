@@ -239,6 +239,7 @@ export const COST_TOOLS = [
   'groq_whisper',
   'fal_cutout',
   'fal_video',
+  'modal_video',
   'pixel_code',
   'legacy',
 ] as const;

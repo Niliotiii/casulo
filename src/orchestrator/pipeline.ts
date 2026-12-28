@@ -971,10 +971,8 @@ export class PipelineOrchestrator {
   ): Promise<GenerateSceneVisualOutput[]> {
     const runRecord = this.deps.repo.getRun(runId);
     const visualStyle = overrides.visualStyle;
-    const isPixelCode = visualStyle === '8bit_code';
     const results: GenerateSceneVisualOutput[] = [];
     const hybridAllowed =
-      !isPixelCode &&
       overrides.animateAi === undefined &&
       this.deps.config.hybridAiVideoEnabled &&
       !this.deps.config.deferAiVideoToApproval &&
@@ -983,7 +981,7 @@ export class PipelineOrchestrator {
     let hybridUsed = 0;
 
     for (const scene of scenes) {
-      let animateAi: boolean | undefined = isPixelCode ? undefined : overrides.animateAi;
+      let animateAi: boolean | undefined = overrides.animateAi;
       if (animateAi === undefined && hybridAllowed && scene.animateWithAi && hybridUsed < maxHybrid) {
         animateAi = true;
         hybridUsed += 1;

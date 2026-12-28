@@ -627,7 +627,7 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
       `Cron: ${config.cronSchedules.join(', ')}`,
       `Timezone: ${config.timezone}`,
       `Duração-alvo: ${config.shortDurationMode ?? '60s'} (re-hooks a cada ~10s)`,
-      `Estilo visual: ${config.visualStyleMode ?? 'auto'} (2D Cartoon ↔ 8-bit Código)`,
+      `Estilo visual: ${config.visualStyleMode ?? 'auto'} (2D Cartoon ↔ Pixel Art 8-bit/16-bit)`,
       `Limite de pendentes: ${config.maxPendingApprovals}`,
       `Limite de substituições por slot: ${config.maxAutoReplacementsPerSlot}`,
       `Retenção de artefatos: ${config.retentionDays} dias`,
@@ -875,11 +875,12 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
       run.overridesJson?.musicTrackId ||
       'bed procedural + SFX';
     const llmModel = run.overridesJson?.llmModel ?? config.defaultLlmModel;
-    const isPixelCode =
+    const isPixelArt =
       run.overridesJson?.visualStyle === '8bit_code' || script?.visualStyle === '8bit_code';
-    const imageModel = isPixelCode
-      ? '8-bit Procedural (Código — R$ 0,00)'
-      : (run.overridesJson?.imageModel ?? config.defaultImageModel);
+    const baseImageModel = run.overridesJson?.imageModel ?? config.defaultImageModel;
+    const imageModel = isPixelArt
+      ? `${baseImageModel} (Pixel Art 8-bit/16-bit)`
+      : baseImageModel;
     const ttsLabel = `${run.overridesJson?.ttsProvider ?? 'gemini'} (${run.overridesJson?.ttsVoice ?? config.defaultTtsVoice})`;
     const aiClipCount = (script?.scenes ?? []).filter((scene) =>
       store.exists(store.getScenePath(runId, scene.index, 'mp4')),
@@ -889,13 +890,13 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
         !store.exists(store.getScenePath(runId, scene.index, 'mp4')) &&
         store.exists(store.getSceneForegroundPath(runId, scene.index)),
     ).length;
-    const videoLabel = isPixelCode
-      ? `8-bit Procedural (${aiClipCount} cenas animadas por código — R$ 0,00)`
-      : aiClipCount > 0
-        ? `${run.overridesJson?.videoModel ?? config.falVideoModel} (${aiClipCount} cena${aiClipCount > 1 ? 's' : ''} IA${fgCutoutCount > 0 ? ` + ${fgCutoutCount} paralaxe 2.5D` : ' + 2.5D'})`
+    const retroSuffix = isPixelArt ? ' + scanlines retrô' : '';
+    const videoLabel =
+      aiClipCount > 0
+        ? `${run.overridesJson?.videoModel ?? config.falVideoModel} (${aiClipCount} cena${aiClipCount > 1 ? 's' : ''} IA${fgCutoutCount > 0 ? ` + ${fgCutoutCount} paralaxe 2.5D` : ' + 2.5D'}${retroSuffix})`
         : fgCutoutCount > 0
-          ? `Animação 2.5D (${fgCutoutCount} cena${fgCutoutCount > 1 ? 's' : ''} paralaxe + SFX)`
-          : 'Animação 2.5D (FFmpeg + SFX)';
+          ? `Animação 2.5D (${fgCutoutCount} cena${fgCutoutCount > 1 ? 's' : ''} paralaxe + SFX${retroSuffix})`
+          : `Animação 2.5D (FFmpeg + SFX${retroSuffix})`;
 
     const videoCaption = truncateText(`#${run.id} • ${run.category} • ${topic}`, TELEGRAM_CAPTION_LIMIT);
     const videoMsg = await bot.api.sendVideo(config.telegramOwnerChatId, new InputFile(videoPath), {
@@ -924,7 +925,6 @@ export function createTelegramBot(deps: TelegramBotDeps): TelegramController {
     });
 
     const canAnimateHookStage1 =
-      !isPixelCode &&
       aiClipCount === 0 &&
       Boolean(config.falApiKey) &&
       Boolean(orchestrator.animateHookAndResubmit);

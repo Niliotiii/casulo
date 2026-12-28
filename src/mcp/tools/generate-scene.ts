@@ -12,8 +12,7 @@ import type { ArtifactStore } from '../../storage/artifacts.js';
 import type { GeminiProvider } from '../../providers/gemini.js';
 import type { ForegroundCutoutProvider } from '../../providers/fal-cutout.js';
 import type { VideoAnimator } from '../../providers/fal-video.js';
-import { renderPixelArtScene } from '../../media/pixel-art-renderer.js';
-import { directPixelSceneWithLlm, type PixelSceneSpec } from '../../media/pixel-spec-director.js';
+import type { VisualStyle } from '../../types.js';
 import {
   estimateCostUsd,
   estimateFalVideoCostUsd,
@@ -64,15 +63,22 @@ export interface GenerateSceneVisualDeps {
   videoAnimator?: VideoAnimator | null;
   cutoutProvider?: ForegroundCutoutProvider | null;
   enable25dParallax?: boolean;
-  renderPixelScene?: typeof renderPixelArtScene;
-  directPixelScene?: typeof directPixelSceneWithLlm;
 }
 
 const HAND_DRAWN_2D_STYLE_GUARDRAIL =
   '2D hand-drawn cartoon animation frame by a human illustrator, clean uniform black ink outlines, flat solid matte cel colors with crisp simple 2-tone shadows, subtle crisp 2D rim light separating subject from background, rich cohesive vibrant daylight palette, clear contextual storytelling environment (never an empty grey floor or blank studio void), uncluttered composition with maximum 1 to 3 clear foreground characters or objects. Strictly no text, no letters, no numbers, no signs, no watermarks, no crowds, no 3D render, no neon glow, no airbrush gradients, no film grain, no floating dust particles.';
 
-function buildStyledVisualPrompt(rawPrompt: string): string {
+const PIXEL_ART_8BIT_STYLE_GUARDRAIL =
+  'Authentic 16-bit / 8-bit retro pixel art illustration by a master indie game artist (SNES / GBA / Celeste aesthetic), crisp visible square pixel grid with clean dark pixel outlines, rich limited retro color palette with deliberate pixel shading and subtle dithering, expressive pixel-art characters and detailed contextual pixel-art environment (never an empty grey floor or blank void), dramatic vertical 9:16 framing with 1 to 3 clear focal subjects strictly matching the described scene (never add unmentioned explosions, fire, or shockwaves). Strictly no text, no letters, no numbers, no HUD overlays, no UI bars, no watermarks, no blurry anti-aliasing, no 3D render, no photorealism.';
+
+function buildStyledVisualPrompt(rawPrompt: string, visualStyle?: VisualStyle): string {
   const trimmed = rawPrompt.trim();
+  if (visualStyle === '8bit_code') {
+    if (/pixel art/i.test(trimmed) && /no text/i.test(trimmed)) {
+      return trimmed;
+    }
+    return `${trimmed}. Style: ${PIXEL_ART_8BIT_STYLE_GUARDRAIL}`;
+  }
   if (/hand-drawn cartoon/i.test(trimmed) && /no text/i.test(trimmed)) {
     return trimmed;
   }
@@ -96,76 +102,7 @@ export async function generateSceneVisual(
 
   const imagePath = deps.store.getScenePath(input.runId, input.sceneIndex, 'png');
   const fgPath = deps.store.getSceneForegroundPath(input.runId, input.sceneIndex);
-
-  if (input.visualStyle === '8bit_code') {
-    const videoPath = deps.store.getScenePath(input.runId, input.sceneIndex, 'mp4');
-    const pixelRenderer = deps.renderPixelScene ?? renderPixelArtScene;
-    const pixelDirector = deps.directPixelScene ?? directPixelSceneWithLlm;
-    const category = input.category ?? runRecord.category ?? 'ciencia';
-
-    let customSpec: PixelSceneSpec | null = null;
-    let directorCostUsd = 0;
-    try {
-      customSpec = await pixelDirector(deps.gemini, {
-        topic: input.topic ?? runRecord.topic ?? input.visualPrompt,
-        category,
-        sceneIndex: input.sceneIndex,
-        ...(input.narrationExcerpt ? { narrationExcerpt: input.narrationExcerpt } : {}),
-        visualPrompt: input.visualPrompt,
-        ...(input.overlayEmphasis ? { overlayEmphasis: input.overlayEmphasis } : {}),
-        ...(input.cameraMotion ? { cameraMotion: input.cameraMotion } : {}),
-      });
-      if (customSpec) {
-        directorCostUsd = estimateCostUsd('gemini_flash_text');
-        deps.repo.recordCostEvent({
-          runId: input.runId,
-          stage: 'imagens',
-          tool: 'gemini_llm',
-          model: deps.gemini.defaultLlmModel ?? 'gemini-3.5-flash-lite',
-          amountUsd: directorCostUsd,
-        });
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.warn(
-        `[scene] 8-bit LLM director fallback (run=${input.runId}, scene=${input.sceneIndex}): ${msg}`,
-      );
-    }
-
-    await pixelRenderer({
-      outputMp4Path: videoPath,
-      previewPngPath: imagePath,
-      durationSec: input.durationSec ?? 5.5,
-      visualPrompt: input.visualPrompt,
-      category,
-      sceneIndex: input.sceneIndex,
-      ...(input.cameraMotion ? { cameraMotion: input.cameraMotion } : {}),
-      ...(input.overlayEmphasis ? { overlayEmphasis: input.overlayEmphasis } : {}),
-      ...(input.pixelScene ? { pixelScene: input.pixelScene } : {}),
-      ...(input.pixelExpression ? { pixelExpression: input.pixelExpression } : {}),
-      ...(input.pixelAction ? { pixelAction: input.pixelAction } : {}),
-      ...(customSpec ? { customSpec } : {}),
-    });
-    await fs.promises.rm(fgPath, { force: true });
-
-    deps.repo.recordCostEvent({
-      runId: input.runId,
-      stage: 'imagens',
-      tool: 'pixel_code',
-      model: customSpec ? 'casulo-8bit-llm-code' : 'casulo-8bit-procedural',
-      amountUsd: 0,
-    });
-
-    return {
-      sceneIndex: input.sceneIndex,
-      assetPath: videoPath,
-      imagePath,
-      videoPath,
-      assetType: 'video',
-      modelUsed: customSpec ? 'casulo-8bit-llm-code' : 'casulo-8bit-procedural',
-      estimatedCostUsd: directorCostUsd,
-    };
-  }
+  const resolvedVisualStyle = input.visualStyle ?? runRecord.overridesJson?.visualStyle;
 
   const resolvedImageModel =
     input.imageModel ?? deps.gemini.defaultImageModel ?? 'gemini-2.5-flash-image';
@@ -174,7 +111,7 @@ export async function generateSceneVisual(
   const reusedImage = input.reuseExistingImage && deps.store.exists(imagePath);
   if (!reusedImage) {
     const imageBuffer = await deps.gemini.generateImage1k({
-      prompt: buildStyledVisualPrompt(input.visualPrompt),
+      prompt: buildStyledVisualPrompt(input.visualPrompt, resolvedVisualStyle),
       aspectRatio: input.aspectRatio,
       ...(input.imageModel ? { model: input.imageModel } : {}),
     });

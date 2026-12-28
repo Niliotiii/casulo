@@ -233,12 +233,15 @@ function buildScriptPrompt(params: {
 
   const visualDirection = isPixelStyle
     ? [
-        '- ESTILO VISUAL ATIVO: "8bit_code" (animação 8-bit sob medida desenhada por código para CADA cena exatamente fiel ao trecho narrado).',
-        '- Em TODA cena, preencha obrigatoriamente:',
-        '  * "narrationExcerpt": o trecho exato (1 frase curta) do narrationText falado durante esta cena (usado para desenhar a animação 8-bit 100% sincronizada com a fala!).',
-        '  * "visualPrompt": descrição concreta em inglês dos objetos, cenários e ação exata que devem ser desenhados nesta cena (ex.: "de Havilland Comet jet flying over Mediterranean sea, red crack forming on square window corner, smoke trailing").',
-        '  * "overlayEmphasis": texto MUITO CURTO em CAIXA ALTA (2 a 4 palavras ou número de impacto, ex.: "VOO 781", "3.057 CICLOS", "CANTOS VIVOS") para animar no HUD retrô da cena.',
-        '  * "animateWithAi": false em TODAS as cenas (o motor 8-bit gera cada cena animada em código).',
+        '- ESTILO VISUAL FIXO em todo visualPrompt (em inglês para melhor fidelidade do Nano Banana 1K): pixel art 8-bit/16-bit ilustrado por artista indie (estética SNES / GBA / Celeste) — "authentic 16-bit / 8-bit retro pixel art illustration, crisp visible square pixel grid with clean dark pixel outlines, rich limited retro color palette with deliberate pixel shading, expressive pixel-art characters and detailed contextual pixel-art environment (never an empty grey floor or blank void), vertical 9:16 framing".',
+        '- CONSISTÊNCIA DE PERSONAGEM: se houver protagonista ou personagem recorrente no roteiro, defina "characterSheet" em inglês (cabelo, expressão e roupa fixa em pixel art) e repita EXATAMENTE essa mesma descrição em cada visualPrompt em que ele aparecer.',
+        '- FIDELIDADE RIGOROSA À NARRAÇÃO (CRÍTICO): cada visualPrompt deve ilustrar LITERALMENTE o que está sendo dito no "narrationExcerpt" daquela cena — NUNCA coloque explosões, fogo ou ondas de choque a menos que o trecho falado naquela cena descreva literalmente uma explosão ou incêndio!',
+        '- REGRAS RÍGIDAS DE LIMPEZA VISUAL em TODA cena:',
+        '  * Máximo 1 a 3 personagens ou objetos icônicos bem legíveis em primeiro plano.',
+        '  * ZERO texto, ZERO letras, ZERO números, ZERO barras de HUD/UI e ZERO placas escritas dentro da imagem.',
+        '  * ZERO render 3D, ZERO fotorealismo e ZERO desfoque/anti-aliasing borrado.',
+        '- Varie os enquadramentos entre cenas (medium shot, expressive close-up, clean wide shot, cutaway diagram sem texto, over-the-shoulder).',
+        '- Marque animateWithAi: true APENAS na cena 1 (gancho inicial de máximo impacto) com durationSec: 4.5, preenchendo motionPrompt em inglês descrevendo UMA ÚNICA micro-ação curta e concreta que caiba em ~3,5s + UM ÚNICO movimento de câmera suave. Nas demais cenas, deixe animateWithAi: false.',
       ]
     : [
         '- ESTILO VISUAL FIXO em todo visualPrompt (em inglês para melhor fidelidade do Nano Banana 1K): desenho animado 2D feito à mão por um ilustrador humano — "2D hand-drawn cartoon animation frame, clean uniform black ink outlines, flat solid matte cel colors with simple crisp 2-tone shadows, subtle crisp 2D rim light separating subject from background, rich cohesive vibrant daylight palette, classic TV 2D animated series aesthetic, clear contextual storytelling environment (never an empty grey floor or blank studio void), uncluttered composition, vertical 9:16 framing".',
@@ -278,6 +281,7 @@ function buildScriptPrompt(params: {
     '',
     'Direção de arte e ritmo visual obrigatórios (consistente em TODAS as cenas):',
     ...durationGuidance,
+    '- SINCRONIA EXATA ÁUDIO ↔ CENA (OBRIGATÓRIO em TODA cena): preencha "narrationExcerpt" com a cópia literal e contígua do trecho de "narrationText" falado durante aquela cena. A Cena 1 DEVE começar pela primeiríssima palavra do narrationText (o gancho inicial), e a soma dos narrationExcerpt de todas as cenas em ordem 1..N deve cobrir 100% do narrationText sem pular a abertura nem deixar buracos. O visualPrompt de cada cena DEVE ilustrar exatamente o seu narrationExcerpt.',
     `- titleCard: manchete curtíssima de 2 a 5 palavras em CAIXA ALTA para aparecer no topo nos primeiros 2 segundos ${titleCardExamples}.`,
     ...visualDirection,
     '- cameraMotion deve ser variado entre: zoom_in, zoom_out, pan_left, pan_right, diagonal_drift.',

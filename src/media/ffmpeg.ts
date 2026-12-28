@@ -82,6 +82,7 @@ export interface RenderShortInput {
   musicPath?: string | null;
   enableCutSfx?: boolean;
   enableProceduralBedFallback?: boolean;
+  retroPixelLook?: boolean;
   outputPath: string;
 }
 
@@ -421,7 +422,13 @@ export function buildRenderFfmpegArgs(input: RenderShortInput, totalDurationSec:
     }
   }
 
-  const postVideoFilters = ['eq=contrast=1.03:saturation=1.05:brightness=0.005', 'vignette=angle=PI/5'];
+  const postVideoFilters = input.retroPixelLook
+    ? [
+        'eq=contrast=1.06:saturation=1.10:brightness=0.005',
+        'drawgrid=w=0:h=6:t=1:c=black@0.12',
+        'vignette=angle=PI/5',
+      ]
+    : ['eq=contrast=1.03:saturation=1.05:brightness=0.005', 'vignette=angle=PI/5'];
   if (input.assPath) {
     postVideoFilters.push(`ass=filename=${escapeAssFilterPath(input.assPath)}`);
   }

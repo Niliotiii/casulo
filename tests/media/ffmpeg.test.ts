@@ -334,6 +334,21 @@ describe('FFmpeg short renderer', () => {
     expect(fc).toContain('overlay=x=');
     expect(fc).toContain('xfade=transition=slideleft:');
 
+    const retroArgs = buildRenderFfmpegArgs(
+      {
+        scenes: [{ assetPath: img1, assetType: 'image', cameraMotion: 'zoom_in', weight: 2 }],
+        narrationPath: wav,
+        assPath: '/tmp/sub.ass',
+        musicPath: null,
+        retroPixelLook: true,
+        outputPath: out,
+      },
+      2.5,
+    );
+    const retroFc = retroArgs[retroArgs.indexOf('-filter_complex') + 1]!;
+    expect(retroFc).toContain('drawgrid=w=0:h=6:t=1:c=black@0.12');
+    expect(retroFc.indexOf('drawgrid=')).toBeLessThan(retroFc.indexOf('ass=filename='));
+
     const res = await renderShortVideo({
       scenes: [
         {

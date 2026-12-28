@@ -571,32 +571,11 @@ describe('MCP production tools (narration, scene visual, render)', () => {
       const gemini = {
         defaultImageModel: 'gemini-2.5-flash-image',
         defaultLlmModel: 'gemini-3.5-flash-lite',
-        generateImage1k: vi.fn(),
+        generateImage1k: vi.fn().mockResolvedValue(Buffer.from('fake-pixel-art-png')),
       };
-      const directPixelScene = vi.fn().mockResolvedValue({
-        skyColors: ['#102040', '#204080'],
-        hudLabel: 'CANTOS VIVOS',
-        layers: [
-          { kind: 'window_square', x: 38, y: 86, w: 58, h: 58, color: '#6ea8dc' },
-          { kind: 'crack', x: 38, y: 86, x2: 52, y2: 100, color: '#ff3b3b', growProgress: true },
-        ],
-      });
-      const renderPixelScene = vi.fn().mockImplementation(async (args) => {
-        fs.mkdirSync(path.dirname(args.outputMp4Path), { recursive: true });
-        fs.writeFileSync(args.outputMp4Path, Buffer.from('fake-8bit-mp4'));
-        fs.writeFileSync(args.previewPngPath, Buffer.from('fake-8bit-png'));
-        return {
-          videoPath: args.outputMp4Path,
-          imagePath: args.previewPngPath,
-          theme: 'tech_server' as const,
-          expression: 'shocked' as const,
-          action: 'mechanism_gears' as const,
-          usedCustomSpec: Boolean(args.customSpec),
-        };
-      });
 
       const out = await generateSceneVisual(
-        { repo, store, gemini: gemini as never, renderPixelScene, directPixelScene },
+        { repo, store, gemini: gemini as never },
         {
           runId: 'run-8bit',
           sceneIndex: 1,
@@ -609,27 +588,19 @@ describe('MCP production tools (narration, scene visual, render)', () => {
         },
       );
 
-      expect(gemini.generateImage1k).not.toHaveBeenCalled();
-      expect(directPixelScene).toHaveBeenCalledTimes(1);
-      expect(renderPixelScene).toHaveBeenCalledWith(
-        expect.objectContaining({
-          customSpec: expect.objectContaining({ hudLabel: 'CANTOS VIVOS' }),
-        }),
-      );
-      expect(out.assetType).toBe('video');
-      expect(out.modelUsed).toBe('casulo-8bit-llm-code');
-      expect(out.estimatedCostUsd).toBeCloseTo(0.002, 6);
+      expect(gemini.generateImage1k).toHaveBeenCalledTimes(1);
+      const imgPrompt = gemini.generateImage1k.mock.calls[0]?.[0]?.prompt as string;
+      expect(imgPrompt).toContain('pixel art');
+      expect(imgPrompt).toContain('never add unmentioned explosions');
+      expect(imgPrompt).not.toContain('2D hand-drawn cartoon');
+      expect(out.assetType).toBe('image');
+      expect(out.modelUsed).toBe('gemini-2.5-flash-image');
+      expect(out.estimatedCostUsd).toBeGreaterThan(0);
       expect(repo.listCostEventsForRun('run-8bit')).toEqual([
         expect.objectContaining({
           stage: 'imagens',
-          tool: 'gemini_llm',
-          amountUsd: 0.002,
-        }),
-        expect.objectContaining({
-          stage: 'imagens',
-          tool: 'pixel_code',
-          model: 'casulo-8bit-llm-code',
-          amountUsd: 0,
+          tool: 'gemini_image',
+          model: 'gemini-2.5-flash-image',
         }),
       ]);
     } finally {

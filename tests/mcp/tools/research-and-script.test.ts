@@ -256,6 +256,7 @@ describe('research_topic & write_script_and_storyboard', () => {
       expect(written8bit.visualStyle).toBe('8bit_code');
       const prompt8bit = gemini.generateStructuredJson.mock.calls[1]?.[0]?.prompt as string;
       expect(prompt8bit).toContain('8bit_code');
+      expect(prompt8bit).toContain('pixel art');
       expect(prompt8bit).toContain('narrationExcerpt');
       expect(prompt8bit).toContain('28 a 36 segundos');
     } finally {

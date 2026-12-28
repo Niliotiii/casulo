@@ -7,6 +7,7 @@ import type { ArtifactStore } from '../../storage/artifacts.js';
 import { generateAssSubtitles, type CaptionRenderOptions } from '../../media/captions.js';
 import { loadMusicCatalog, pickMusicTrack } from '../../media/music.js';
 import { renderShortVideo, type RenderSceneInput } from '../../media/ffmpeg.js';
+import { alignSceneDurationsToCaptions } from '../../media/scene-timing.js';
 import { ensureRunRecord } from './ensure-run.js';
 
 export const renderShortInputSchema = z.object({
@@ -102,16 +103,18 @@ export async function renderShort(
 
   const allowVideo = input.useAnimatedClips && !input.forceImageOnly;
   const sortedScenes = [...script.scenes].sort((a, b) => a.index - b.index);
-  const resolvedScenes: RenderSceneInput[] = sortedScenes.map((scene) => {
+  const alignedDurations = alignSceneDurationsToCaptions(sortedScenes, captions);
+  const resolvedScenes: RenderSceneInput[] = sortedScenes.map((scene, idx) => {
     const mp4Path = deps.store.getScenePath(input.runId, scene.index, 'mp4');
     const pngPath = deps.store.getScenePath(input.runId, scene.index, 'png');
+    const sceneWeight = alignedDurations[idx] ?? scene.durationSec;
 
     if (allowVideo && deps.store.exists(mp4Path)) {
       return {
         assetPath: mp4Path,
         assetType: 'video',
         cameraMotion: scene.cameraMotion,
-        weight: scene.durationSec,
+        weight: sceneWeight,
       };
     }
 
@@ -122,7 +125,7 @@ export async function renderShort(
         assetType: 'image',
         ...(deps.store.exists(fgPath) ? { foregroundPath: fgPath } : {}),
         cameraMotion: scene.cameraMotion,
-        weight: scene.durationSec,
+        weight: sceneWeight,
       };
     }
 
@@ -146,6 +149,9 @@ export async function renderShort(
   const assPath = path.join(deps.store.getRunDir(input.runId), 'captions.ass');
   await fs.promises.writeFile(assPath, assContent, 'utf8');
 
+  const retroPixelLook =
+    script.visualStyle === '8bit_code' || run.overridesJson?.visualStyle === '8bit_code';
+
   const outputPath = deps.store.getOutputVideoPath(input.runId, version);
   const renderer = deps.renderVideo ?? renderShortVideo;
   const rendered = await renderer({
@@ -155,6 +161,7 @@ export async function renderShort(
     musicPath,
     enableCutSfx: true,
     enableProceduralBedFallback: true,
+    ...(retroPixelLook ? { retroPixelLook: true } : {}),
     outputPath,
   });
 

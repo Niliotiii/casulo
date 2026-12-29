@@ -15,8 +15,6 @@ Deploy:
   uvx --from modal modal deploy modal/casulo_media.py
 """
 
-from __future__ import annotations
-
 import base64
 import hmac
 import io

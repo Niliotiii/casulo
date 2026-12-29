@@ -191,7 +191,7 @@ class WanAnimator:
 @app.function(image=web_image, secrets=[auth_secret], scaledown_window=60)
 @modal.asgi_app()
 def web_api():
-    from fastapi import Depends, FastAPI, Header, HTTPException
+    from fastapi import Depends, FastAPI, Header, HTTPException, Request
     from modal.functions import FunctionCall
     from pydantic import BaseModel, Field
 
@@ -223,7 +223,12 @@ def web_api():
         return {"status": "ok", "model": WAN_MODEL_ID}
 
     @api.post("/submit", dependencies=[Depends(verify_bearer)])
-    async def submit_job(req: SubmitRequest) -> dict:
+    async def submit_job(request: Request) -> dict:
+        try:
+            body = await request.json()
+            req = SubmitRequest.model_validate(body)
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         try:
             image_bytes = base64.b64decode(req.imageBase64, validate=True)
         except Exception as exc:

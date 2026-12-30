@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-const DEFAULT_CRON_SCHEDULES = ['0 9 * * *', '0 19 * * *'];
+const DEFAULT_CRON_SCHEDULES = ['0 9 * * *'];
 
 function emptyToUndefined(value: unknown): unknown {
   if (typeof value === 'string' && value.trim() === '') {
